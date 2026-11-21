@@ -45,7 +45,7 @@ return {
             end
 
             for _, spec in ipairs(theme_spec) do
-              if spec[1] == "LazyVim/LazyVim" and spec.opts and spec.opts.colorscheme then
+              if spec[1] == "LazyVim/LazyVim" and spec.opts and type(spec.opts.colorscheme) == "string" then
                 local colorscheme = spec.opts.colorscheme
 
                 local theme_plugin = theme_plugin_name and require("lazy.core.config").plugins[theme_plugin_name]
