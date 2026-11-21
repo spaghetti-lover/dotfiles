@@ -158,7 +158,21 @@ class InstallerTest(unittest.TestCase):
                             expected.add(f'{kind} "{value}"')
                 self.assertEqual(set(lines), expected)
         self.assertIn('cask "ghostty"', lines)
+        self.assertIn('cask "herdr-app"', lines)
         self.assertIn('brew "asmvik/formulae/yabai"', lines)
+
+    def test_herdr_app_keys_share_everything_but_platform_keys(self):
+        """Prefix and alt bindings must match; only cmd (macOS) and ctrl-shift (Linux) defaults differ."""
+        import json
+        keys = {
+            platform: json.loads((self.repo / f"modules/herdr/herdr-app/keys.{platform}.json").read_text())
+            for platform in ("macos", "omarchy")
+        }
+        for section in ("global", "terminal"):
+            mac = {k: v for k, v in keys["macos"][section].items() if "cmd" not in k}
+            linux = {k: v for k, v in keys["omarchy"][section].items() if k in mac}
+            self.assertEqual(linux, mac, section)
+            self.assertFalse([k for k in keys["omarchy"][section] if "cmd" in k], section)
 
     def test_unlink_keeps_files_and_foreign_links(self):
         self.run_link("--apply")
