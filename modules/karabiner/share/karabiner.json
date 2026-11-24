@@ -151,34 +151,6 @@
               {
                 "type": "basic",
                 "from": {
-                  "key_code": "o",
-                  "modifiers": {
-                    "mandatory": [
-                      "command"
-                    ],
-                    "optional": [
-                      "caps_lock"
-                    ]
-                  }
-                },
-                "to": [
-                  {
-                    "shell_command": "\"$HOME/dotfiles/modules/yabai/bin/window-pop.sh\""
-                  }
-                ],
-                "conditions": [
-                  {
-                    "type": "frontmost_application_unless",
-                    "bundle_identifiers": [
-                      "^com\\.tigervnc\\.tigervnc$",
-                      "^com\\.google\\.Chrome$"
-                    ]
-                  }
-                ]
-              },
-              {
-                "type": "basic",
-                "from": {
                   "key_code": "w",
                   "modifiers": {
                     "mandatory": [
