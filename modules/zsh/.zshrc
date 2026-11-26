@@ -77,3 +77,6 @@ for config in "$HOME/.config/zsh/"*.zsh(N); do
   source "$config"
 done
 unset config
+
+# User-local binaries (~/.local/bin)
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
