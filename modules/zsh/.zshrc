@@ -80,3 +80,14 @@ unset config
 
 # User-local binaries (~/.local/bin)
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
+
+# gws CLI: `gws --work ...` uses the second account
+gws() {
+  if [[ "$1" == "--work" ]]; then
+    shift
+    GOOGLE_WORKSPACE_CLI_CONFIG_DIR=~/.config/gws-work \
+    GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND=file command gws "$@"
+  else
+    command gws "$@"
+  fi
+}
