@@ -16,3 +16,6 @@ for config in "$HOME/.config/shell/"*.sh; do
   [[ -r "$config" ]] && source "$config"
 done
 unset config
+
+# Hermes Agent command
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
