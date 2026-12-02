@@ -1,14 +1,11 @@
 #!/usr/bin/env sh
 
-if sudo -n yabai --load-sa 2>/dev/null; then
-  rm -f "$HOME/.cache/yabai/no-sa"
-else
-  mkdir -p "$HOME/.cache/yabai" && touch "$HOME/.cache/yabai/no-sa"
-  yabai -m config skip_window_focus_animation on
-fi
+reload_sa="$HOME/dotfiles/modules/yabai/bin/reload-sa.sh"
+
+"$reload_sa" || "$reload_sa" --retry &
 
 yabai -m signal --add label=reload_sa event=dock_did_restart \
-  action="sudo -n yabai --load-sa"
+  action="\"$reload_sa\" --retry"
 
 yabai -m config layout                    bsp
 yabai -m config window_placement          second_child

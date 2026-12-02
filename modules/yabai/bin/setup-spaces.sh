@@ -14,7 +14,11 @@ main=$("$YABAI" -m query --displays 2>/dev/null |
 
 "$YABAI" -m display "$main" --label main 2>/dev/null
 
-spaces_on_main() { "$YABAI" -m query --spaces --display "$main" | "$JQ" -r '.[].index'; }
+# Native-fullscreen spaces come and go; they must not take a workspace label.
+spaces_on_main() {
+  "$YABAI" -m query --spaces --display "$main" |
+    "$JQ" -r '.[] | select(."is-native-fullscreen" == false) | .index'
+}
 
 have=$(spaces_on_main | wc -l | tr -d ' ')
 want=${#LABELS[@]}
