@@ -3,15 +3,16 @@ app_scan_depth=3
 app_exclude_paths=
 app_exclude_names=
 file_scan_roots=Desktop,Documents,Downloads,~/.scratch,~/Projects
-file_scan_extra_roots=
-file_scan_depth=4
-file_scan_limit=8000
-file_exclude_paths=
+file_scan_extra_roots=~/.hermes,~/.config,~/.claude,~/Projects/dotfiles/modules/claude/.claude,~/Projects/dotfiles/modules/ghostty/.config,~/Projects/dotfiles/modules/herdr/.config,~/Projects/dotfiles/modules/hypr/.config,~/Projects/dotfiles/modules/look/.look,~/Projects/dotfiles/modules/nvim/.config,~/Projects/dotfiles/modules/shell/.config,~/Projects/dotfiles/modules/skhd/.config,~/Projects/dotfiles/modules/yabai/.config,~/Projects/dotfiles/modules/yazi/.config,~/Projects/dotfiles/modules/zsh/.config
+file_scan_depth=6
+file_scan_limit=20000
+file_exclude_paths=~/.hermes/hermes-agent,~/.hermes/tools,~/.hermes/installs,~/.hermes/browser-profile,~/.hermes/cron/output,~/.hermes/logs,~/.hermes/sessions,~/.claude/projects,~/.claude/file-history,~/.claude/plugins,~/.claude/paste-cache,~/.claude/session-env,~/.config/gcloud,~/Projects/zaic-lifemate/data,~/Projects/zaic-lifemate/runs,~/Projects/agent-lifemate/data,~/Projects/lifemate-zac2026/data,~/Downloads/train+public_test,~/Downloads/app/sft/synth_split
 ignored_patterns_sample=
+ignored_patterns_hermes=~/.hermes/**/*.lock|~/.hermes/**/*.db-shm|~/.hermes/**/*.db-wal
 lazy_indexing_enabled=true
 backend_log_level=error
 launch_at_login=true
-skip_dir_names=node_modules,target,build,dist,library,applications,old firefox data,deriveddata,pods,vendor,out,coverage,tmp,cache,venv
+skip_dir_names=node_modules,target,build,dist,library,applications,old firefox data,deriveddata,pods,vendor,out,coverage,tmp,cache,venv,__pycache__,site-packages
 
 ui_theme=gruvbox
 ui_tint_red=0.08
@@ -53,7 +54,7 @@ alias_music=Spotify|Apple Music|Music
 alias_brow=Safari|Arc|Google Chrome|Chrome|Firefox|Brave
 
 localized_app_names=false
-clipboard_history_limit=10
+clipboard_history_limit=50
 
 query_retention_seconds=5
 pomo_sessions=focus:30:Deep%20Work,break:5:Short%20Break,focus:30:Review,break:5:Short%20Break,focus:30:Wrap%20Up,break:15:Long%20Break
@@ -64,3 +65,23 @@ code_editor=nvim
 terminal=ghostty
 
 launcher_hotkey=cmd+space
+
+# Added by look update
+translate_languages=vi,en,ja
+hints_enabled=true
+search_placeholder=Type whatever you want
+
+# Unfinished tasks a day in /todo accepts (1-20). Completing one frees a slot.
+# Out-of-range values fall back to 3.
+todo_task_limit=3
+
+# Search engine for Cmd+Enter / Ctrl+Enter and web suggestion rows: google,
+# duckduckgo, bing, or an http(s) URL with %s. Anything else is
+# marked red in Settings and searches use google.
+web_search_engine=google
+
+# Preferred tools, by name (nvim, zed, ghostty, nautilus), not a command.
+# Empty changes nothing. Editing uses text_editor on a file and code_editor on
+# a folder; one of the two covers both. Used by the row's action menu and by
+# Cmd+E / Cmd+T (Ctrl elsewhere).
+file_manager=

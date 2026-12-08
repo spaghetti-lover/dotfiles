@@ -81,11 +81,15 @@ unset config
 # User-local binaries (~/.local/bin)
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
 
-# gws CLI: `gws --work ...` uses the second account
+# gws CLI: `gws --work ...` = VNU account, `gws --dytech ...` = anhphung@dytechlab.com
 gws() {
   if [[ "$1" == "--work" ]]; then
     shift
     GOOGLE_WORKSPACE_CLI_CONFIG_DIR=~/.config/gws-work \
+    GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND=file command gws "$@"
+  elif [[ "$1" == "--dytech" ]]; then
+    shift
+    GOOGLE_WORKSPACE_CLI_CONFIG_DIR=~/.config/gws-dytech \
     GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND=file command gws "$@"
   else
     command gws "$@"
