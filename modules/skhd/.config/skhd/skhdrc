@@ -129,7 +129,6 @@ cmd + alt - 9 : "$HOME/dotfiles/modules/yabai/bin/focus-index.sh" 9
 
 ctrl + alt - backspace : "$HOME/dotfiles/modules/yabai/bin/close-others.sh"
 
-cmd - return          : open -na Ghostty
 cmd + alt - return    : open -na Ghostty --args -e /opt/homebrew/bin/tmux new-session -A -s main
 cmd + shift - return  : open -na "Google Chrome"
 cmd + shift + alt - b : open -na "Google Chrome" --args --incognito
