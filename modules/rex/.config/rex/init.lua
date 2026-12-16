@@ -274,121 +274,127 @@ rex.action{
   end,
 }
 
--- Floating pane ------------------------------------------------------------
--- A floating shell, one per session, like Zellij's floating pane or a tmux
--- popup. Hiding detaches the block so it keeps running; showing floats it in
--- the active window again.
+-- Floating panes -------------------------------------------------------------
+-- Toggled floating blocks, like Zellij's floating pane or a tmux popup. Hiding
+-- detaches the block so it keeps running; showing floats it in the active
+-- window again. Each kind is found by its label prefix: a block whose label
+-- starts with `kind` is hidden when shown, and one labelled exactly `label` is
+-- brought back when hidden.
 
-local FLOAT = "floating"
 local FLOAT_BOUNDS = { 0.03, 0.03, 0.94, 0.94 }
 
-local function find_float_layer(window)
+local function has_prefix(s, prefix)
+  return s ~= nil and s:sub(1, #prefix) == prefix
+end
+
+local function active_window(view)
+  for _, window in ipairs(view.windows) do
+    if window.window_id == view.active_window_id then return window end
+  end
+end
+
+local function find_float_layer(window, kind)
   for _, layer in ipairs(window.layers) do
     if layer.kind ~= "tiled" then
       for _, block in ipairs(layer.blocks or {}) do
-        if block.label == FLOAT then return layer, block end
+        if has_prefix(block.label, kind) then return layer, block end
       end
     end
   end
 end
 
+-- `make(view)` returns the label and block options for this toggle; a block
+-- with that label is reused, otherwise one is created with those options.
+local function toggle_float(kind, make)
+  local view, err = rex.session.view{}
+  if view == nil then error(err, 0) end
+  local sid = view.session_id
+
+  -- Shown in this window: hide it.
+  local layer, block = find_float_layer(active_window(view), kind)
+  if layer ~= nil and layer.state ~= "minimized" then
+    rex.call("session.detach_block", { session_id = sid, block_id = block.block_id })
+    return
+  end
+
+  local label, options = make(view)
+  local float
+  local list = rex.call("session.list_blocks", { session_id = sid })
+  for _, b in ipairs(list and list.blocks or {}) do
+    if b.label == label then float = b.block_id end
+  end
+
+  if float == nil then
+    local _, err = rex.session.new_layer{
+      bounds = FLOAT_BOUNDS,
+      focus  = true,
+      layout = rex.layout.block{ flavor = SHELL, label = label, options = options },
+    }
+    if err ~= nil then error(err, 0) end
+    return
+  end
+
+  -- A block can only enter a layer beside another block, so open the layer
+  -- with a placeholder, move the floating block in, then close the placeholder.
+  local created, err = rex.session.new_layer{
+    bounds = FLOAT_BOUNDS,
+    layout = rex.layout.block{ flavor = SHELL, options = { command = { "sleep", "30" } } },
+  }
+  if created == nil then error(err, 0) end
+  local placeholder = created.block_ids[1]
+  rex.call("session.move_block", { session_id = sid, block_id = float, anchor_block_id = placeholder })
+  rex.call("block.close", { session_id = sid, block_id = placeholder })
+  rex.call("session.focus_block", { session_id = sid, block_id = float })
+end
+
+-- A floating shell, one per session.
 rex.action{
   name  = "floating_pane_toggle",
   title = "Toggle Floating Pane",
   run   = function(ctx, args)
-    local view, err = rex.session.view{}
-    if view == nil then error(err, 0) end
-    local sid = view.session_id
-    local active
-    for _, window in ipairs(view.windows) do
-      if window.window_id == view.active_window_id then active = window end
-    end
-
-    -- Shown in this window: hide it.
-    local layer, block = find_float_layer(active)
-    if layer ~= nil and layer.state ~= "minimized" then
-      rex.call("session.detach_block", { session_id = sid, block_id = block.block_id })
-      return
-    end
-
-    local float
-    local list = rex.call("session.list_blocks", { session_id = sid })
-    for _, b in ipairs(list and list.blocks or {}) do
-      if b.label == FLOAT then float = b.block_id end
-    end
-
-    if float == nil then
-      local _, err = rex.session.new_layer{
-        bounds = FLOAT_BOUNDS,
-        focus  = true,
-        layout = rex.layout.block{ flavor = SHELL, label = FLOAT, options = { cwd = HOME } },
-      }
-      if err ~= nil then error(err, 0) end
-      return
-    end
-
-    -- A block can only enter a layer beside another block, so open the layer
-    -- with a placeholder, move the floating block in, then close the placeholder.
-    local created, err = rex.session.new_layer{
-      bounds = FLOAT_BOUNDS,
-      layout = rex.layout.block{ flavor = SHELL, options = { command = { "sleep", "30" } } },
-    }
-    if created == nil then error(err, 0) end
-    local placeholder = created.block_ids[1]
-    rex.call("session.move_block", { session_id = sid, block_id = float, anchor_block_id = placeholder })
-    rex.call("block.close", { session_id = sid, block_id = placeholder })
-    rex.call("session.focus_block", { session_id = sid, block_id = float })
+    toggle_float("floating", function() return "floating", { cwd = HOME } end)
   end,
 }
 
 -- Lazygit / Neovim popups ----------------------------------------------------
--- Floating over the window, in the focused pane's folder. Quitting the
--- program closes the popup.
+-- One per folder: toggling from a pane in another folder opens a new one
+-- there. Quitting the program closes the popup.
 
 -- The focused pane's working directory: the shell's OSC 7 report
 -- (file://host/path, percent-encoded) when it sends one, else the cwd of the
 -- pane's foreground process (bash on remote hosts reports no OSC 7).
 local function focused_dir(view)
-  for _, window in ipairs(view.windows) do
-    if window.window_id == view.active_window_id then
-      local function call(method)
-        return rex.call("block.method", {
-          session_id = view.session_id,
-          block_id   = window.focused_block_id,
-          method     = method,
-        }) or {}
-      end
-      local url = call("pwd").pwd
-      if url ~= nil then
-        local path = url:gsub("^file://[^/]*", "")
-        return (path:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
-      end
-      local proc = call("process")
-      return (proc.foreground and proc.foreground.cwd) or (proc.child and proc.child.cwd)
-    end
+  local window = active_window(view)
+  local function call(method)
+    return rex.call("block.method", {
+      session_id = view.session_id,
+      block_id   = window.focused_block_id,
+      method     = method,
+    }) or {}
   end
+  local url = call("pwd").pwd
+  if url ~= nil then
+    local path = url:gsub("^file://[^/]*", "")
+    return (path:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+  end
+  local proc = call("process")
+  return (proc.foreground and proc.foreground.cwd) or (proc.child and proc.child.cwd)
 end
 
--- A popup running `program` in the focused pane's folder.
+-- A toggled popup running `program` in the focused pane's folder.
 local function popup_action(name, title, program)
+  local kind = name .. ":"
   rex.action{
     name  = name,
     title = title,
     run   = function(ctx, args)
-      local view, err = rex.session.view{}
-      if view == nil then error(err, 0) end
-      local _, err = rex.session.new_layer{
-        bounds = FLOAT_BOUNDS,
-        focus  = true,
-        layout = rex.layout.block{
-          flavor  = SHELL,
-          options = {
-            cwd     = focused_dir(view),  -- nil: the host's home
-            command = { "sh", "-lc", "exec " .. program },
-          },
-        },
-      }
-      if err ~= nil then error(err, 0) end
+      toggle_float(kind, function(view)
+        local dir = focused_dir(view)  -- nil: the host's home
+        return kind .. (dir or "~"), {
+          cwd     = dir,
+          command = { "sh", "-lc", "exec " .. program },
+        }
+      end)
     end,
   }
 end
