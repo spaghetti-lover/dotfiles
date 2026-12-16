@@ -297,6 +297,48 @@ rex.action{
 -- Git submodule; Enter opens, ctrl+y copies, tab multi-selects.
 require("plugins.rex-fzf-url").setup()
 
+-- Close port forwards ------------------------------------------------------
+-- Undo for Forward Port. Each forward is a tunnel block in its session; close
+-- it directly when there is one, or pick when there are several.
+
+local TUNNEL = "^com%.superlogical%.tunnel"
+
+rex.action{
+  name  = "forward_close",
+  title = "Close Port Forward…",
+  run   = function(ctx, args)
+    local sid = ctx.session_id
+    if sid == nil then
+      local view, err = rex.session.view{}
+      if view == nil then error(err, 0) end
+      sid = view.session_id
+    end
+
+    -- The session may live on a remote host; ask each until one knows it.
+    local host, blocks
+    for _, h in ipairs(hosts()) do
+      local list = h.call("session.list_blocks", { session_id = sid })
+      if list ~= nil then host, blocks = h, list.blocks or {} break end
+    end
+    if host == nil then error("session not found on any host", 0) end
+
+    local items = {}
+    for _, b in ipairs(blocks) do
+      if (b.flavor or ""):match(TUNNEL) then
+        items[#items + 1] = { id = b.block_id, title = b.label or b.block_id, icon = "network" }
+      end
+    end
+    if #items == 0 then return end
+
+    local choice = items[1].id
+    if #items > 1 then
+      choice = rex.ui.pick{ title = "Close Port Forward", items = items }
+      if choice == nil then return end
+    end
+    host.call("block.close", { session_id = sid, block_id = choice })
+  end,
+}
+
 -- Tab moving done on the server, since the app's own tab-move keys don't fire.
 local function move_tab(step)
   local view, err = rex.session.view{}
@@ -370,6 +412,7 @@ rex.bind("ctrl+b>;", "client.navigate.back")
 rex.bind("ctrl+b>[", "pane.copy_mode.enter")                 -- vi keys built in
 rex.bind("ctrl+b>u", "fzf_url")                              -- URLs in scrollback
 rex.bind("ctrl+b>f", "client.host.forward_port")         -- remote sessions only
+rex.bind("ctrl+b>shift+f", "forward_close")
 
 -- Tabs
 rex.bind("ctrl+b>c", "client.tab.new")
