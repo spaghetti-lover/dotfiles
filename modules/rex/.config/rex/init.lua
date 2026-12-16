@@ -305,7 +305,8 @@ end
 
 -- `make(view)` returns the label and block options for this toggle; a block
 -- with that label is reused, otherwise one is created with those options.
-local function toggle_float(kind, make)
+local function toggle_float(kind, make, bounds)
+  bounds = bounds or FLOAT_BOUNDS
   local view, err = rex.session.view{}
   if view == nil then error(err, 0) end
   local sid = view.session_id
@@ -326,7 +327,7 @@ local function toggle_float(kind, make)
 
   if float == nil then
     local _, err = rex.session.new_layer{
-      bounds = FLOAT_BOUNDS,
+      bounds = bounds,
       focus  = true,
       layout = rex.layout.block{ flavor = SHELL, label = label, options = options },
     }
@@ -337,7 +338,7 @@ local function toggle_float(kind, make)
   -- A block can only enter a layer beside another block, so open the layer
   -- with a placeholder, move the floating block in, then close the placeholder.
   local created, err = rex.session.new_layer{
-    bounds = FLOAT_BOUNDS,
+    bounds = bounds,
     layout = rex.layout.block{ flavor = SHELL, options = { command = { "sleep", "30" } } },
   }
   if created == nil then error(err, 0) end
@@ -382,7 +383,7 @@ local function focused_dir(view)
 end
 
 -- A toggled popup running `program` in the focused pane's folder.
-local function popup_action(name, title, program)
+local function popup_action(name, title, program, bounds)
   local kind = name .. ":"
   rex.action{
     name  = name,
@@ -394,13 +395,14 @@ local function popup_action(name, title, program)
           cwd     = dir,
           command = { "sh", "-lc", "exec " .. program },
         }
-      end)
+      end, bounds)
     end,
   }
 end
 
 popup_action("lazygit_popup", "Lazygit Popup", "lazygit")
-popup_action("nvim_popup", "Neovim Popup", "nvim .")  -- opens the folder, not the dashboard
+-- `nvim .` opens the folder, not the dashboard; the editor gets the whole window.
+popup_action("nvim_popup", "Neovim Popup", "nvim .", { 0, 0, 1, 1 })
 
 -- URL picker: fzf over the focused pane's scrollback (fzf_url action).
 -- Git submodule; Enter opens, ctrl+y copies, tab multi-selects.
