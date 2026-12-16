@@ -299,7 +299,7 @@ require("plugins.rex-fzf-url").setup()
 
 -- Close port forwards ------------------------------------------------------
 -- Undo for Forward Port. Each forward is a tunnel block in its session; close
--- it directly when there is one, or pick when there are several.
+-- it from a picker, which also opens (empty) when there are none.
 
 local TUNNEL = "^com%.superlogical%.tunnel"
 
@@ -328,13 +328,13 @@ rex.action{
         items[#items + 1] = { id = b.block_id, title = b.label or b.block_id, icon = "network" }
       end
     end
-    if #items == 0 then return end
-
-    local choice = items[1].id
-    if #items > 1 then
-      choice = rex.ui.pick{ title = "Close Port Forward", items = items }
-      if choice == nil then return end
+    -- Always show the picker so the key gives feedback, even with none open.
+    if #items == 0 then
+      items[1] = { id = "", title = "No port forwards in this session", icon = "network" }
     end
+
+    local choice = rex.ui.pick{ title = "Close Port Forward", items = items }
+    if choice == nil or choice == "" then return end
     host.call("block.close", { session_id = sid, block_id = choice })
   end,
 }
