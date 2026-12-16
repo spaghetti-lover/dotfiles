@@ -1,0 +1,381 @@
+-- Minimal tmux/Herdr-style bindings.
+-- Direct keys (alt, ctrl+alt) for frequent actions; prefix ctrl+b for the rest.
+-- Rex's own cmd shortcuts (cmd+t, cmd+d, cmd+k, cmd+c/v, ...) stay as defaults.
+
+local HOME = os.getenv("HOME")
+local SHELL = "com.superlogical.terminal.shell"
+
+-- Floating popup listing every binding, like tmux's display-popup.
+rex.action{
+  name  = "show_keybindings",
+  title = "Show Key Bindings",
+  run   = function(ctx, args)
+    local _, err = rex.session.new_layer{
+      bounds = { 0.1, 0.15, 0.8, 0.7 },
+      focus  = true,
+      layout = rex.layout.block{
+        flavor  = SHELL,
+        options = { command = { "sh", "-c", "rex keymap | less -R" } },
+      },
+    }
+    if err ~= nil then error(err, 0) end
+  end,
+}
+
+-- Hosts ----------------------------------------------------------------------
+
+-- This Mac first, then every reachable host from `rex hosts`. Labels that
+-- point at the same machine (same host_id) are listed once.
+local function hosts()
+  local list, seen = {}, {}
+  local function add(name, call)
+    local status = call("server.status")
+    if status == nil or seen[status.host_id] then return end
+    seen[status.host_id] = true
+    list[#list + 1] = { name = name, call = call, remote = #list > 0 }
+  end
+  add("this Mac", rex.call)
+  for _, label in ipairs(rex.servers()) do
+    local ok, server = pcall(rex.server, label)
+    if ok then add(label, server.call) end
+  end
+  return list
+end
+
+local function basename(path)
+  return path:match("([^/]+)/?$") or path
+end
+
+local function lines(text)
+  local out = {}
+  for line in text:gmatch("[^\r\n]+") do out[#out + 1] = line end
+  return out
+end
+
+-- Remote hosts: run zoxide in a hidden terminal on that host and read its screen.
+local function remote_zoxide_dirs(host)
+  local list = host.call("session.list")
+  if list == nil then return {} end
+  local session_id, temporary = list.sessions[1] and list.sessions[1].session_id, false
+  if session_id == nil then
+    local created = host.call("session.create", { label = "zoxide-probe" })
+    if created == nil then return {} end
+    session_id, temporary = created.session_id, true
+  end
+  host.call("session.attach", { session_id = session_id })
+  local block = host.call("session.new_block", {
+    session_id = session_id,
+    flavor     = SHELL,
+    options    = {
+      command = { "sh", "-lc", "zoxide query -l 2>/dev/null; echo __END__" },
+      exit    = { on_completion = false },
+    },
+  })
+  local dirs = {}
+  if block ~= nil then
+    for _ = 1, 40 do
+      -- rex.sleep only exists in `rex do` scripts; actions wait on a command.
+      rex.exec({ "sleep", "0.15" })
+      local screen = host.call("block.method", {
+        session_id = session_id,
+        block_id   = block.block_id,
+        method     = "format",
+        args       = { trim = true, unwrap = true },
+      })
+      local text = screen and screen.content or ""
+      if text:find("__END__", 1, true) then
+        for _, line in ipairs(lines(text)) do
+          if line:sub(1, 1) == "/" then dirs[#dirs + 1] = line end
+        end
+        break
+      end
+    end
+    host.call("block.close", { session_id = session_id, block_id = block.block_id })
+  end
+  if temporary then host.call("session.destroy", { session_id = session_id }) end
+  return dirs
+end
+
+local function local_zoxide_dirs()
+  for _, zoxide in ipairs({ "zoxide", "/opt/homebrew/bin/zoxide" }) do
+    local r = rex.exec({ zoxide, "query", "-l" }, { timeout = 5 })
+    if r and r.ok then return lines(r.stdout), zoxide end
+  end
+  return {}, nil
+end
+
+local function local_is_dir(path)
+  local r = rex.exec({ "test", "-d", path }, { timeout = 2 })
+  return r ~= nil and r.ok
+end
+
+-- Switch to the session labelled `label` on `host`, creating it in `dir` if needed.
+local function open_session(host, sessions, label, dir)
+  for _, session in ipairs(sessions) do
+    if session.label == label then
+      rex.client.queue("session.select", { session_id = session.session_id })
+      return
+    end
+  end
+  local created, err = host.call("session.create", {
+    label = label,
+    initial_windows = { {
+      layout = rex.layout.block{ flavor = SHELL, options = { cwd = dir } },
+    } },
+  })
+  if created == nil then error(err, 0) end
+  rex.client.queue("session.select", { session_id = created.session_id })
+end
+
+-- Session picker like tmux-sessionx -------------------------------------------
+-- One flat list: open sessions on every host, then zoxide folders from every
+-- host. Each row ends in @host (@mac for this Mac), so typing "dot@dtl" or
+-- "dotfiles @mac" narrows to the right machine. Picking a folder switches to
+-- its session on that host, creating it if needed. Typing a path or a new
+-- name creates one on this Mac; end it with @host to create it there instead.
+
+-- Remote zoxide lists are cached for a few minutes so the picker opens fast.
+local REMOTE_DIRS_TTL = 300
+local remote_dirs_cache = {}
+
+local function cached_remote_dirs(host)
+  local hit = remote_dirs_cache[host.name]
+  if hit and os.time() - hit.at < REMOTE_DIRS_TTL then return hit.dirs end
+  local dirs = remote_zoxide_dirs(host)
+  remote_dirs_cache[host.name] = { at = os.time(), dirs = dirs }
+  return dirs
+end
+
+local function host_tag(host)
+  return host.remote and host.name or "mac"
+end
+
+rex.action{
+  name  = "session_picker",
+  title = "Switch or Create Session…",
+  run   = function(ctx, args)
+    local all = hosts()
+    local sessions = {}
+    local items = {}
+    for i, host in ipairs(all) do
+      local list = host.call("session.list")
+      sessions[i] = list and list.sessions or {}
+      for _, session in ipairs(sessions[i]) do
+        items[#items + 1] = {
+          id = "s:" .. session.session_id,
+          title = session.label .. " @" .. host_tag(host),
+          icon = host.remote and "server" or "terminal",
+        }
+      end
+    end
+    local zoxide
+    for i, host in ipairs(all) do
+      local dirs
+      if host.remote then
+        dirs = cached_remote_dirs(host)
+      else
+        dirs, zoxide = local_zoxide_dirs()
+      end
+      for _, dir in ipairs(dirs) do
+        items[#items + 1] = {
+          id = "d:" .. i .. ":" .. dir,
+          title = basename(dir) .. " @" .. host_tag(host),
+          subtitle = host.remote and dir or (dir:gsub("^" .. HOME, "~")),
+          icon = "folder",
+        }
+      end
+    end
+
+    local choice = rex.ui.pick{
+      title = "Session", placeholder = "Folder or session, add @host to pick the machine",
+      items = items, allow_other = true,
+    }
+    if choice == nil then return end
+
+    if type(choice) == "table" then
+      local text, tag = choice.text:match("^%s*(.-)%s*@(%S+)%s*$")
+      text = text or choice.text
+      local i = 1
+      for j, host in ipairs(all) do
+        if host_tag(host) == tag then i = j end
+      end
+      local host = all[i]
+      if host.remote then
+        if text:sub(1, 1) == "/" then
+          return open_session(host, sessions[i], basename(text), text)
+        end
+        return open_session(host, sessions[i], text, nil)
+      end
+      local path = text:gsub("^~", HOME)
+      if local_is_dir(path) then
+        if zoxide then rex.exec({ zoxide, "add", path }, { timeout = 2 }) end
+        return open_session(host, sessions[i], basename(path), path)
+      end
+      return open_session(host, sessions[i], text, HOME)
+    end
+
+    local kind, rest = choice:match("^(%a):(.*)$")
+    if kind == "s" then
+      rex.client.queue("session.select", { session_id = rest })
+    elseif kind == "d" then
+      local i, dir = rest:match("^(%d+):(.*)$")
+      local host = all[tonumber(i)]
+      if not host.remote and zoxide then rex.exec({ zoxide, "add", dir }, { timeout = 2 }) end
+      open_session(host, sessions[tonumber(i)], basename(dir), dir)
+    end
+  end,
+}
+
+-- Scratchpad ---------------------------------------------------------------
+-- A floating shell, one per session, like a tmux popup on a scratch session.
+-- Hiding detaches the block so it keeps running; showing floats it in the
+-- active window again.
+
+local SCRATCH = "scratch"
+local SCRATCH_BOUNDS = { 0.1, 0.1, 0.8, 0.8 }
+
+local function find_scratch_layer(window)
+  for _, layer in ipairs(window.layers) do
+    if layer.kind ~= "tiled" then
+      for _, block in ipairs(layer.blocks or {}) do
+        if block.label == SCRATCH then return layer, block end
+      end
+    end
+  end
+end
+
+rex.action{
+  name  = "scratch_toggle",
+  title = "Toggle Scratchpad",
+  run   = function(ctx, args)
+    local view, err = rex.session.view{}
+    if view == nil then error(err, 0) end
+    local sid = view.session_id
+    local active
+    for _, window in ipairs(view.windows) do
+      if window.window_id == view.active_window_id then active = window end
+    end
+
+    -- Shown in this window: hide it.
+    local layer, block = find_scratch_layer(active)
+    if layer ~= nil and layer.state ~= "minimized" then
+      rex.call("session.detach_block", { session_id = sid, block_id = block.block_id })
+      return
+    end
+
+    local scratch
+    local list = rex.call("session.list_blocks", { session_id = sid })
+    for _, b in ipairs(list and list.blocks or {}) do
+      if b.label == SCRATCH then scratch = b.block_id end
+    end
+
+    if scratch == nil then
+      local _, err = rex.session.new_layer{
+        bounds = SCRATCH_BOUNDS,
+        focus  = true,
+        layout = rex.layout.block{ flavor = SHELL, label = SCRATCH, options = { cwd = HOME } },
+      }
+      if err ~= nil then error(err, 0) end
+      return
+    end
+
+    -- A block can only enter a layer beside another block, so open the layer
+    -- with a placeholder, move the scratch block in, then close the placeholder.
+    local created, err = rex.session.new_layer{
+      bounds = SCRATCH_BOUNDS,
+      layout = rex.layout.block{ flavor = SHELL, options = { command = { "sleep", "30" } } },
+    }
+    if created == nil then error(err, 0) end
+    local placeholder = created.block_ids[1]
+    rex.call("session.move_block", { session_id = sid, block_id = scratch, anchor_block_id = placeholder })
+    rex.call("block.close", { session_id = sid, block_id = placeholder })
+    rex.call("session.focus_block", { session_id = sid, block_id = scratch })
+  end,
+}
+
+-- Tab moving done on the server, since the app's own tab-move keys don't fire.
+local function move_tab(step)
+  local view, err = rex.session.view{}
+  if view == nil then error(err, 0) end
+  local windows = view.windows
+  for i, window in ipairs(windows) do
+    if window.window_id == view.active_window_id then
+      local target = i + step
+      if target < 1 or target > #windows then return end
+      -- Place before the window that will follow it; nil means the end.
+      local before = windows[step < 0 and target or target + 1]
+      rex.session.move_window{
+        window_id        = window.window_id,
+        before_window_id = before and before.window_id or nil,
+      }
+      return
+    end
+  end
+end
+
+rex.action{
+  name = "tab_move_backward", title = "Move Tab Left", repeats = true,
+  run  = function(ctx, args) move_tab(-1) end,
+}
+rex.action{
+  name = "tab_move_forward", title = "Move Tab Right", repeats = true,
+  run  = function(ctx, args) move_tab(1) end,
+}
+
+-- Direct keys --------------------------------------------------------------
+
+-- Panes
+rex.bind("alt+enter", "pane.split", { direction = "down" })
+rex.bind("alt+shift+enter", "pane.split", { direction = "right" })
+rex.bind("alt+esc", "pane.close")
+rex.bind("ctrl+alt+left", "pane.focus", { direction = "left" })
+rex.bind("ctrl+alt+down", "pane.focus", { direction = "down" })
+rex.bind("ctrl+alt+up", "pane.focus", { direction = "up" })
+rex.bind("ctrl+alt+right", "pane.focus", { direction = "right" })
+rex.bind("ctrl+alt+shift+left", "pane.resize", { direction = "left" })
+rex.bind("ctrl+alt+shift+down", "pane.resize", { direction = "down" })
+rex.bind("ctrl+alt+shift+up", "pane.resize", { direction = "up" })
+rex.bind("ctrl+alt+shift+right", "pane.resize", { direction = "right" })
+
+-- Tabs
+for i = 1, 9 do
+  rex.bind("alt+" .. i, "client.tab.goto", { index = i })
+end
+rex.bind("alt+left", "client.tab.previous")
+rex.bind("alt+right", "client.tab.next")
+rex.bind("alt+shift+left", "tab_move_backward")
+rex.bind("alt+shift+right", "tab_move_forward")
+
+-- Sessions
+rex.bind("alt+up", "session.previous")
+rex.bind("alt+down", "session.next")
+
+-- Scratchpad
+rex.bind("alt+g", "scratch_toggle")
+
+-- Prefix ctrl+b ------------------------------------------------------------
+
+rex.bind("ctrl+b>ctrl+b", "pane.send_key", { key = "ctrl+b" })
+rex.bind("ctrl+b>q", "client.config.reload")
+rex.bind("ctrl+b>shift+/", "show_keybindings")              -- ?
+
+-- Panes
+rex.bind("ctrl+b>h", "pane.split", { direction = "down" })
+rex.bind("ctrl+b>v", "pane.split", { direction = "right" })
+rex.bind("ctrl+b>x", "pane.close")
+rex.bind("ctrl+b>z", "pane.zoom")
+rex.bind("ctrl+b>;", "client.navigate.back")
+rex.bind("ctrl+b>[", "pane.copy_mode.enter")                 -- vi keys built in
+
+-- Tabs
+rex.bind("ctrl+b>c", "client.tab.new")
+rex.bind("ctrl+b>r", "client.tab.rename")
+rex.bind("ctrl+b>k", "client.tab.close")
+rex.bind("ctrl+b>shift+[", "tab_move_backward")              -- {
+rex.bind("ctrl+b>shift+]", "tab_move_forward")               -- }
+
+-- Sessions
+rex.bind("ctrl+b>shift+c", "session.new")
+rex.bind("ctrl+b>shift+r", "session.rename")
+rex.bind("ctrl+b>shift+k", "session.close")
+rex.bind("ctrl+b>s", "session_picker")
