@@ -394,7 +394,7 @@ local function popup_action(name, title, program)
 end
 
 popup_action("lazygit_popup", "Lazygit Popup", "lazygit")
-popup_action("nvim_popup", "Neovim Popup", "nvim")
+popup_action("nvim_popup", "Neovim Popup", "nvim .")  -- opens the folder, not the dashboard
 
 -- URL picker: fzf over the focused pane's scrollback (fzf_url action).
 -- Git submodule; Enter opens, ctrl+y copies, tab multi-selects.
@@ -545,7 +545,7 @@ rex.bind("ctrl+b>x", "pane.close")
 rex.bind("ctrl+b>z", "pane.zoom")
 rex.bind("ctrl+b>p", "floating_pane_toggle")
 rex.bind("ctrl+b>g", "lazygit_popup")
-rex.bind("ctrl+b>e", "nvim_popup")
+rex.bind("ctrl+b>n", "nvim_popup")
 rex.bind("ctrl+b>;", "client.navigate.back")
 rex.bind("ctrl+b>[", "pane.copy_mode.enter")                 -- vi keys built in
 rex.bind("ctrl+b>u", "fzf_url")                              -- URLs in scrollback
