@@ -280,7 +280,7 @@ rex.action{
 -- the active window again.
 
 local FLOAT = "floating"
-local FLOAT_BOUNDS = { 0.1, 0.1, 0.8, 0.8 }
+local FLOAT_BOUNDS = { 0.03, 0.03, 0.94, 0.94 }
 
 local function find_float_layer(window)
   for _, layer in ipairs(window.layers) do
@@ -341,9 +341,9 @@ rex.action{
   end,
 }
 
--- Lazygit popup --------------------------------------------------------------
--- Lazygit floating over the window, in the focused pane's folder. Quitting
--- lazygit closes the popup.
+-- Lazygit / Neovim popups ----------------------------------------------------
+-- Floating over the window, in the focused pane's folder. Quitting the
+-- program closes the popup.
 
 -- The focused pane's working directory: the shell's OSC 7 report
 -- (file://host/path, percent-encoded) when it sends one, else the cwd of the
@@ -369,26 +369,32 @@ local function focused_dir(view)
   end
 end
 
-rex.action{
-  name  = "lazygit_popup",
-  title = "Lazygit Popup",
-  run   = function(ctx, args)
-    local view, err = rex.session.view{}
-    if view == nil then error(err, 0) end
-    local _, err = rex.session.new_layer{
-      bounds = FLOAT_BOUNDS,
-      focus  = true,
-      layout = rex.layout.block{
-        flavor  = SHELL,
-        options = {
-          cwd     = focused_dir(view),  -- nil: the host's home
-          command = { "sh", "-lc", "exec lazygit" },
+-- A popup running `program` in the focused pane's folder.
+local function popup_action(name, title, program)
+  rex.action{
+    name  = name,
+    title = title,
+    run   = function(ctx, args)
+      local view, err = rex.session.view{}
+      if view == nil then error(err, 0) end
+      local _, err = rex.session.new_layer{
+        bounds = FLOAT_BOUNDS,
+        focus  = true,
+        layout = rex.layout.block{
+          flavor  = SHELL,
+          options = {
+            cwd     = focused_dir(view),  -- nil: the host's home
+            command = { "sh", "-lc", "exec " .. program },
+          },
         },
-      },
-    }
-    if err ~= nil then error(err, 0) end
-  end,
-}
+      }
+      if err ~= nil then error(err, 0) end
+    end,
+  }
+end
+
+popup_action("lazygit_popup", "Lazygit Popup", "lazygit")
+popup_action("nvim_popup", "Neovim Popup", "nvim")
 
 -- URL picker: fzf over the focused pane's scrollback (fzf_url action).
 -- Git submodule; Enter opens, ctrl+y copies, tab multi-selects.
@@ -539,6 +545,7 @@ rex.bind("ctrl+b>x", "pane.close")
 rex.bind("ctrl+b>z", "pane.zoom")
 rex.bind("ctrl+b>p", "floating_pane_toggle")
 rex.bind("ctrl+b>g", "lazygit_popup")
+rex.bind("ctrl+b>e", "nvim_popup")
 rex.bind("ctrl+b>;", "client.navigate.back")
 rex.bind("ctrl+b>[", "pane.copy_mode.enter")                 -- vi keys built in
 rex.bind("ctrl+b>u", "fzf_url")                              -- URLs in scrollback
