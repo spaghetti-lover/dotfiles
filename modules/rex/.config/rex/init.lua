@@ -330,11 +330,11 @@ rex.action{
     end
     -- Always show the picker so the key gives feedback, even with none open.
     if #items == 0 then
-      items[1] = { id = "", title = "No port forwards in this session", icon = "network" }
+      items[1] = { id = "none", title = "No port forwards in this session", icon = "network" }
     end
 
     local choice = rex.ui.pick{ title = "Close Port Forward", items = items }
-    if choice == nil or choice == "" then return end
+    if choice == nil or choice == "none" then return end
     host.call("block.close", { session_id = sid, block_id = choice })
   end,
 }
