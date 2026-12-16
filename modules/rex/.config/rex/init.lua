@@ -129,12 +129,39 @@ local function local_is_dir(path)
   return r ~= nil and r.ok
 end
 
+-- Show a session in the app. A remote session only exists on that host, so
+-- ask the app's client over there (the one with this app's label) to select
+-- it; queueing it here makes the app look it up on this Mac and fail.
+local function select_session(host, session_id, ctx)
+  if not host.remote then
+    rex.client.queue("session.select", { session_id = session_id })
+    return
+  end
+  local label
+  local mine = rex.call("client.list", { kinds = { "app" } })
+  for _, c in ipairs(mine and mine.clients or {}) do
+    if c.client_id == ctx.client_id or label == nil then label = c.info and c.info.label end
+  end
+  local theirs = host.call("client.list", { kinds = { "app" } })
+  local client
+  for _, c in ipairs(theirs and theirs.clients or {}) do
+    if c.info and c.info.label == label then client = c break end
+    client = client or c
+  end
+  if client == nil then error("the app isn't connected to " .. host.name, 0) end
+  local _, err = host.call("client.perform", {
+    client_id = client.client_id,
+    action    = "session.select",
+    args      = { session_id = session_id },
+  })
+  if err ~= nil then error(err, 0) end
+end
+
 -- Switch to the session labelled `label` on `host`, creating it in `dir` if needed.
-local function open_session(host, sessions, label, dir)
+local function open_session(ctx, host, sessions, label, dir)
   for _, session in ipairs(sessions) do
     if session.label == label then
-      rex.client.queue("session.select", { session_id = session.session_id })
-      return
+      return select_session(host, session.session_id, ctx)
     end
   end
   local created, err = host.call("session.create", {
@@ -144,7 +171,7 @@ local function open_session(host, sessions, label, dir)
     } },
   })
   if created == nil then error(err, 0) end
-  rex.client.queue("session.select", { session_id = created.session_id })
+  select_session(host, created.session_id, ctx)
 end
 
 -- Session picker like tmux-sessionx -------------------------------------------
@@ -182,7 +209,7 @@ rex.action{
       sessions[i] = list and list.sessions or {}
       for _, session in ipairs(sessions[i]) do
         items[#items + 1] = {
-          id = "s:" .. session.session_id,
+          id = "s:" .. i .. ":" .. session.session_id,
           title = session.label .. " @" .. host_tag(host),
           icon = host.remote and "server" or "terminal",
         }
@@ -222,26 +249,27 @@ rex.action{
       local host = all[i]
       if host.remote then
         if text:sub(1, 1) == "/" then
-          return open_session(host, sessions[i], basename(text), text)
+          return open_session(ctx, host, sessions[i], basename(text), text)
         end
-        return open_session(host, sessions[i], text, nil)
+        return open_session(ctx, host, sessions[i], text, nil)
       end
       local path = text:gsub("^~", HOME)
       if local_is_dir(path) then
         if zoxide then rex.exec({ zoxide, "add", path }, { timeout = 2 }) end
-        return open_session(host, sessions[i], basename(path), path)
+        return open_session(ctx, host, sessions[i], basename(path), path)
       end
-      return open_session(host, sessions[i], text, HOME)
+      return open_session(ctx, host, sessions[i], text, HOME)
     end
 
     local kind, rest = choice:match("^(%a):(.*)$")
     if kind == "s" then
-      rex.client.queue("session.select", { session_id = rest })
+      local i, session_id = rest:match("^(%d+):(.*)$")
+      select_session(all[tonumber(i)], session_id, ctx)
     elseif kind == "d" then
       local i, dir = rest:match("^(%d+):(.*)$")
       local host = all[tonumber(i)]
       if not host.remote and zoxide then rex.exec({ zoxide, "add", dir }, { timeout = 2 }) end
-      open_session(host, sessions[tonumber(i)], basename(dir), dir)
+      open_session(ctx, host, sessions[tonumber(i)], basename(dir), dir)
     end
   end,
 }
