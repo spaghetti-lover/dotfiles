@@ -369,7 +369,7 @@ rex.bind("ctrl+b>p", "floating_pane_toggle")
 rex.bind("ctrl+b>;", "client.navigate.back")
 rex.bind("ctrl+b>[", "pane.copy_mode.enter")                 -- vi keys built in
 rex.bind("ctrl+b>u", "fzf_url")                              -- URLs in scrollback
-rex.bind("ctrl+b>f", "client.host.forward_port")
+rex.bind("ctrl+b>f", "client.host.forward_port")         -- remote sessions only
 
 -- Tabs
 rex.bind("ctrl+b>c", "client.tab.new")
