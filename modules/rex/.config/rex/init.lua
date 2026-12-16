@@ -297,7 +297,39 @@ rex.action{
 -- Git submodule; Enter opens, ctrl+y copies, tab multi-selects.
 require("plugins.rex-fzf-url").setup()
 
--- Close port forwards ------------------------------------------------------
+-- Port forwards ------------------------------------------------------------
+-- Forward Port only means something when the app reaches the session's server
+-- over the network. If the app sits on the same machine (unix socket), say so
+-- in a picker instead of letting the key look dead.
+
+rex.action{
+  name  = "forward_open",
+  title = "Forward Port…",
+  run   = function(ctx, args)
+    local sid = ctx.session_id
+    if sid == nil then
+      local view, err = rex.session.view{}
+      if view == nil then error(err, 0) end
+      sid = view.session_id
+    end
+    -- The invoking client if listed, otherwise any app client.
+    local list = rex.call("session.list_clients", { session_id = sid })
+    local client
+    for _, c in ipairs(list and list.clients or {}) do
+      if c.client_id == ctx.client_id then client = c break end
+      if client == nil and c.info and c.info.kind == "app" then client = c end
+    end
+    if client and client.principal and client.principal.transport == "unix" then
+      rex.ui.pick{
+        title = "Forward Port",
+        items = { { id = "none", title = "Local session, nothing to forward", icon = "network" } },
+      }
+      return
+    end
+    rex.client.queue("client.host.forward_port")
+  end,
+}
+
 -- Undo for Forward Port. Each forward is a tunnel block in its session; close
 -- it from a picker, which also opens (empty) when there are none.
 
@@ -411,7 +443,7 @@ rex.bind("ctrl+b>p", "floating_pane_toggle")
 rex.bind("ctrl+b>;", "client.navigate.back")
 rex.bind("ctrl+b>[", "pane.copy_mode.enter")                 -- vi keys built in
 rex.bind("ctrl+b>u", "fzf_url")                              -- URLs in scrollback
-rex.bind("ctrl+b>f", "client.host.forward_port")         -- remote sessions only
+rex.bind("ctrl+b>f", "forward_open")
 rex.bind("ctrl+b>shift+f", "forward_close")
 
 -- Tabs
