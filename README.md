@@ -8,7 +8,7 @@
 ## Install
 
 ```sh
-git clone https://github.com/spaghetti-lover/dotfiles.git
+git clone --recurse-submodules https://github.com/spaghetti-lover/dotfiles.git
 cd dotfiles
 make stow-check  # preview links and backups
 make install     # install packages, link configs, run module hooks

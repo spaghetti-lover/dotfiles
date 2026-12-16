@@ -226,27 +226,27 @@ rex.action{
   end,
 }
 
--- Scratchpad ---------------------------------------------------------------
--- A floating shell, one per session, like a tmux popup on a scratch session.
--- Hiding detaches the block so it keeps running; showing floats it in the
--- active window again.
+-- Floating pane ------------------------------------------------------------
+-- A floating shell, one per session, like Zellij's floating pane or a tmux
+-- popup. Hiding detaches the block so it keeps running; showing floats it in
+-- the active window again.
 
-local SCRATCH = "scratch"
-local SCRATCH_BOUNDS = { 0.1, 0.1, 0.8, 0.8 }
+local FLOAT = "floating"
+local FLOAT_BOUNDS = { 0.1, 0.1, 0.8, 0.8 }
 
-local function find_scratch_layer(window)
+local function find_float_layer(window)
   for _, layer in ipairs(window.layers) do
     if layer.kind ~= "tiled" then
       for _, block in ipairs(layer.blocks or {}) do
-        if block.label == SCRATCH then return layer, block end
+        if block.label == FLOAT then return layer, block end
       end
     end
   end
 end
 
 rex.action{
-  name  = "scratch_toggle",
-  title = "Toggle Scratchpad",
+  name  = "floating_pane_toggle",
+  title = "Toggle Floating Pane",
   run   = function(ctx, args)
     local view, err = rex.session.view{}
     if view == nil then error(err, 0) end
@@ -257,41 +257,45 @@ rex.action{
     end
 
     -- Shown in this window: hide it.
-    local layer, block = find_scratch_layer(active)
+    local layer, block = find_float_layer(active)
     if layer ~= nil and layer.state ~= "minimized" then
       rex.call("session.detach_block", { session_id = sid, block_id = block.block_id })
       return
     end
 
-    local scratch
+    local float
     local list = rex.call("session.list_blocks", { session_id = sid })
     for _, b in ipairs(list and list.blocks or {}) do
-      if b.label == SCRATCH then scratch = b.block_id end
+      if b.label == FLOAT then float = b.block_id end
     end
 
-    if scratch == nil then
+    if float == nil then
       local _, err = rex.session.new_layer{
-        bounds = SCRATCH_BOUNDS,
+        bounds = FLOAT_BOUNDS,
         focus  = true,
-        layout = rex.layout.block{ flavor = SHELL, label = SCRATCH, options = { cwd = HOME } },
+        layout = rex.layout.block{ flavor = SHELL, label = FLOAT, options = { cwd = HOME } },
       }
       if err ~= nil then error(err, 0) end
       return
     end
 
     -- A block can only enter a layer beside another block, so open the layer
-    -- with a placeholder, move the scratch block in, then close the placeholder.
+    -- with a placeholder, move the floating block in, then close the placeholder.
     local created, err = rex.session.new_layer{
-      bounds = SCRATCH_BOUNDS,
+      bounds = FLOAT_BOUNDS,
       layout = rex.layout.block{ flavor = SHELL, options = { command = { "sleep", "30" } } },
     }
     if created == nil then error(err, 0) end
     local placeholder = created.block_ids[1]
-    rex.call("session.move_block", { session_id = sid, block_id = scratch, anchor_block_id = placeholder })
+    rex.call("session.move_block", { session_id = sid, block_id = float, anchor_block_id = placeholder })
     rex.call("block.close", { session_id = sid, block_id = placeholder })
-    rex.call("session.focus_block", { session_id = sid, block_id = scratch })
+    rex.call("session.focus_block", { session_id = sid, block_id = float })
   end,
 }
+
+-- URL picker: fzf over the focused pane's scrollback (fzf_url action).
+-- Git submodule; Enter opens, ctrl+y copies, tab multi-selects.
+require("plugins.rex-fzf-url").setup()
 
 -- Tab moving done on the server, since the app's own tab-move keys don't fire.
 local function move_tab(step)
@@ -350,9 +354,6 @@ rex.bind("alt+shift+right", "tab_move_forward")
 rex.bind("alt+up", "session.previous")
 rex.bind("alt+down", "session.next")
 
--- Scratchpad
-rex.bind("alt+g", "scratch_toggle")
-
 -- Prefix ctrl+b ------------------------------------------------------------
 
 rex.bind("ctrl+b>ctrl+b", "pane.send_key", { key = "ctrl+b" })
@@ -364,8 +365,11 @@ rex.bind("ctrl+b>h", "pane.split", { direction = "down" })
 rex.bind("ctrl+b>v", "pane.split", { direction = "right" })
 rex.bind("ctrl+b>x", "pane.close")
 rex.bind("ctrl+b>z", "pane.zoom")
+rex.bind("ctrl+b>p", "floating_pane_toggle")
 rex.bind("ctrl+b>;", "client.navigate.back")
 rex.bind("ctrl+b>[", "pane.copy_mode.enter")                 -- vi keys built in
+rex.bind("ctrl+b>u", "fzf_url")                              -- URLs in scrollback
+rex.bind("ctrl+b>f", "client.host.forward_port")
 
 -- Tabs
 rex.bind("ctrl+b>c", "client.tab.new")
