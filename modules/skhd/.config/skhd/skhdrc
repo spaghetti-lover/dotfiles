@@ -133,8 +133,6 @@ cmd + alt - return    : open -na Ghostty --args -e /opt/homebrew/bin/tmux new-se
 cmd + shift - return  : open -na "Google Chrome"
 cmd + shift + alt - b : open -na "Google Chrome" --args --incognito
 
-alt - g               : open -a Discord
-
 cmd + shift - d       : open -na Ghostty --args -e /opt/homebrew/bin/lazydocker
 
 cmd + ctrl - t        : open -na Ghostty --args --config-file="$HOME/.config/ghostty/btop.conf"
