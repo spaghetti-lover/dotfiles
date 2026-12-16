@@ -22,6 +22,26 @@ rex.action{
   end,
 }
 
+-- Roomier panes: padding around the terminal and a bit of extra line height.
+-- These are app settings, not config keys, so an action applies them.
+local SPACING = {
+  { "client.setting.interface.panes.density",            { value = "comfortable" } },
+  { "client.setting.interface.pane_padding.horizontal",  { value = 12 } },
+  { "client.setting.interface.pane_padding.vertical",    { value = 8 } },
+  -- Extra percent on top of the default cell height, not a multiplier.
+  { "client.setting.terminal.typography.line_height",    { value = 15 } },
+}
+
+rex.action{
+  name  = "apply_spacing",
+  title = "Apply Roomy Spacing",
+  run   = function(ctx, args)
+    for _, setting in ipairs(SPACING) do
+      rex.client.queue(setting[1], setting[2])
+    end
+  end,
+}
+
 -- Hosts ----------------------------------------------------------------------
 
 -- This Mac first, then every reachable host from `rex hosts`. Labels that
@@ -433,6 +453,7 @@ rex.bind("alt+down", "session.next")
 rex.bind("ctrl+b>ctrl+b", "pane.send_key", { key = "ctrl+b" })
 rex.bind("ctrl+b>q", "client.config.reload")
 rex.bind("ctrl+b>shift+/", "show_keybindings")              -- ?
+rex.bind("ctrl+b>shift+p", "apply_spacing")
 
 -- Panes
 rex.bind("ctrl+b>h", "pane.split", { direction = "down" })
