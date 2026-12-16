@@ -341,6 +341,55 @@ rex.action{
   end,
 }
 
+-- Lazygit popup --------------------------------------------------------------
+-- Lazygit floating over the window, in the focused pane's folder. Quitting
+-- lazygit closes the popup.
+
+-- The focused pane's working directory: the shell's OSC 7 report
+-- (file://host/path, percent-encoded) when it sends one, else the cwd of the
+-- pane's foreground process (bash on remote hosts reports no OSC 7).
+local function focused_dir(view)
+  for _, window in ipairs(view.windows) do
+    if window.window_id == view.active_window_id then
+      local function call(method)
+        return rex.call("block.method", {
+          session_id = view.session_id,
+          block_id   = window.focused_block_id,
+          method     = method,
+        }) or {}
+      end
+      local url = call("pwd").pwd
+      if url ~= nil then
+        local path = url:gsub("^file://[^/]*", "")
+        return (path:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+      end
+      local proc = call("process")
+      return (proc.foreground and proc.foreground.cwd) or (proc.child and proc.child.cwd)
+    end
+  end
+end
+
+rex.action{
+  name  = "lazygit_popup",
+  title = "Lazygit Popup",
+  run   = function(ctx, args)
+    local view, err = rex.session.view{}
+    if view == nil then error(err, 0) end
+    local _, err = rex.session.new_layer{
+      bounds = FLOAT_BOUNDS,
+      focus  = true,
+      layout = rex.layout.block{
+        flavor  = SHELL,
+        options = {
+          cwd     = focused_dir(view),  -- nil: the host's home
+          command = { "sh", "-lc", "exec lazygit" },
+        },
+      },
+    }
+    if err ~= nil then error(err, 0) end
+  end,
+}
+
 -- URL picker: fzf over the focused pane's scrollback (fzf_url action).
 -- Git submodule; Enter opens, ctrl+y copies, tab multi-selects.
 require("plugins.rex-fzf-url").setup()
@@ -489,6 +538,7 @@ rex.bind("ctrl+b>v", "pane.split", { direction = "right" })
 rex.bind("ctrl+b>x", "pane.close")
 rex.bind("ctrl+b>z", "pane.zoom")
 rex.bind("ctrl+b>p", "floating_pane_toggle")
+rex.bind("ctrl+b>g", "lazygit_popup")
 rex.bind("ctrl+b>;", "client.navigate.back")
 rex.bind("ctrl+b>[", "pane.copy_mode.enter")                 -- vi keys built in
 rex.bind("ctrl+b>u", "fzf_url")                              -- URLs in scrollback
