@@ -39,8 +39,10 @@ function M.setup()
   local in_tmux = vim.env.TMUX ~= nil
   local in_ssh = vim.env.SSH_TTY ~= nil or vim.env.SSH_CONNECTION ~= nil
   local in_herdr = vim.env.HERDR_PANE_ID ~= nil or ancestor_process_named("herdr")
+  -- Rex panes on a remote host reach the Mac clipboard only through OSC 52.
+  local in_rex = vim.env.REX_BLOCK ~= nil and vim.fn.has("mac") == 0
 
-  if not (in_tmux or in_ssh or in_herdr) then
+  if not (in_tmux or in_ssh or in_herdr or in_rex) then
     return
   end
 
