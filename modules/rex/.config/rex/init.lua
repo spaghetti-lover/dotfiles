@@ -1,5 +1,8 @@
--- Minimal tmux/Herdr-style bindings.
--- Direct keys (alt, ctrl+alt) for frequent actions; prefix ctrl+b for the rest.
+-- Minimal tmux/Herdr-style bindings:
+--   alt+letter                     toggle a popup or overlay; same key closes it
+--   alt+arrows/digits/enter/esc    move between and manage panes, tabs, sessions
+--   ctrl+b>key                     everything without a direct key, plus tmux standards
+--   shift                          the reverse or bigger variant of a key
 -- Rex's own cmd shortcuts (cmd+t, cmd+d, cmd+k, cmd+c/v, ...) stay as defaults.
 
 local HOME = os.getenv("HOME")
@@ -558,6 +561,13 @@ rex.bind("ctrl+alt+shift+down", "pane.resize", { direction = "down" })
 rex.bind("ctrl+alt+shift+up", "pane.resize", { direction = "up" })
 rex.bind("ctrl+alt+shift+right", "pane.resize", { direction = "right" })
 
+-- Popups and overlays
+rex.bind("alt+z", "pane.zoom")
+rex.bind("alt+f", "floating_pane_toggle")
+rex.bind("alt+g", "lazygit_popup")
+rex.bind("alt+n", "nvim_popup")
+rex.bind("alt+d", "dev_toggle")
+
 -- Tabs
 for i = 1, 9 do
   rex.bind("alt+" .. i, "client.tab.goto", { index = i })
@@ -583,10 +593,6 @@ rex.bind("ctrl+b>h", "pane.split", { direction = "down" })
 rex.bind("ctrl+b>v", "pane.split", { direction = "right" })
 rex.bind("ctrl+b>x", "pane.close")
 rex.bind("ctrl+b>z", "pane.zoom")
-rex.bind("ctrl+b>p", "floating_pane_toggle")
-rex.bind("ctrl+b>g", "lazygit_popup")
-rex.bind("ctrl+b>n", "nvim_popup")
-rex.bind("ctrl+b>d", "dev_toggle")
 rex.bind("ctrl+b>;", "client.navigate.back")
 rex.bind("ctrl+b>[", "pane.copy_mode.enter")                 -- vi keys built in
 rex.bind("ctrl+b>u", "fzf_url")                              -- URLs in scrollback
