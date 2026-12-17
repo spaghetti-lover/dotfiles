@@ -404,6 +404,38 @@ popup_action("lazygit_popup", "Lazygit Popup", "lazygit")
 -- `nvim .` opens the folder, not the dashboard; the editor gets the whole window.
 popup_action("nvim_popup", "Neovim Popup", "nvim .", { 0, 0, 1, 1 })
 
+-- Dev server panes ----------------------------------------------------------
+-- Claude's rex-dev skill runs dev servers in minimized floating panes labelled
+-- dev:<role>. Shows them all over this tab, or minimizes them if any is shown.
+
+rex.action{
+  name  = "dev_toggle",
+  title = "Toggle Dev Server Panes",
+  run   = function(ctx, args)
+    local view, err = rex.session.view{}
+    if view == nil then error(err, 0) end
+    local layers, shown = {}, false
+    for _, layer in ipairs(active_window(view).layers) do
+      for _, block in ipairs(layer.blocks or {}) do
+        if layer.kind ~= "tiled" and has_prefix(block.label, "dev:") then
+          layers[#layers + 1] = layer
+          shown = shown or layer.state ~= "minimized"
+          break
+        end
+      end
+    end
+    if #layers == 0 then error("no dev server panes in this tab", 0) end
+    for i, layer in ipairs(layers) do
+      rex.call("session.set_layer_state", {
+        session_id = view.session_id,
+        layer_id   = layer.layer_id,
+        state      = shown and "minimized" or "normal",
+        focus      = not shown and i == #layers,
+      })
+    end
+  end,
+}
+
 -- URL picker: fzf over the focused pane's scrollback (fzf_url action).
 -- Git submodule; Enter opens, ctrl+y copies, tab multi-selects.
 require("plugins.rex-fzf-url").setup()
@@ -554,6 +586,7 @@ rex.bind("ctrl+b>z", "pane.zoom")
 rex.bind("ctrl+b>p", "floating_pane_toggle")
 rex.bind("ctrl+b>g", "lazygit_popup")
 rex.bind("ctrl+b>n", "nvim_popup")
+rex.bind("ctrl+b>d", "dev_toggle")
 rex.bind("ctrl+b>;", "client.navigate.back")
 rex.bind("ctrl+b>[", "pane.copy_mode.enter")                 -- vi keys built in
 rex.bind("ctrl+b>u", "fzf_url")                              -- URLs in scrollback
