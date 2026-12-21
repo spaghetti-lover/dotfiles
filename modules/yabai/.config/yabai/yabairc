@@ -56,4 +56,5 @@ yabai -m signal --add label=display_removed event=display_removed \
 {
   "$HOME/dotfiles/modules/yabai/bin/setup-spaces.sh"
   "$HOME/dotfiles/modules/yabai/bin/layout-memo.sh" restore
+  "$HOME/dotfiles/modules/yabai/bin/startup-apps.sh"
 } &
