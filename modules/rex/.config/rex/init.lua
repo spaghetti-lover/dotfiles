@@ -306,8 +306,23 @@ local function find_float_layer(window, kind)
   end
 end
 
--- `make(view)` returns the label and block options for this toggle; a block
--- with that label is reused, otherwise one is created with those options.
+-- Whether `program` still runs in the block. Rex restores blocks after a
+-- restart as plain login shells, without rerunning their command.
+local function runs_program(sid, block_id, program)
+  local proc = rex.call("block.method", {
+    session_id = sid, block_id = block_id, method = "process",
+  })
+  if proc == nil or proc.foreground == nil then return false end
+  if proc.foreground.name == program then return true end
+  for _, p in ipairs(proc.ancestors or {}) do
+    if p.name == program then return true end
+  end
+  return false
+end
+
+-- `make(view)` returns the label and block options for this toggle, plus the
+-- program the block should be running, if any; a block with that label is
+-- reused while it still runs it, otherwise one is created with those options.
 local function toggle_float(kind, make, bounds)
   bounds = bounds or FLOAT_BOUNDS
   local view, err = rex.session.view{}
@@ -321,11 +336,17 @@ local function toggle_float(kind, make, bounds)
     return
   end
 
-  local label, options = make(view)
+  local label, options, program = make(view)
   local float
   local list = rex.call("session.list_blocks", { session_id = sid })
   for _, b in ipairs(list and list.blocks or {}) do
-    if b.label == label then float = b.block_id end
+    if b.label == label then
+      if program == nil or runs_program(sid, b.block_id, program) then
+        float = b.block_id
+      else
+        rex.call("block.close", { session_id = sid, block_id = b.block_id })
+      end
+    end
   end
 
   if float == nil then
@@ -397,7 +418,7 @@ local function popup_action(name, title, program, bounds)
         return kind .. (dir or "~"), {
           cwd     = dir,
           command = { "sh", "-lc", "exec " .. program },
-        }
+        }, program:match("^%S+")
       end, bounds)
     end,
   }

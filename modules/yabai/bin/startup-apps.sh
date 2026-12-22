@@ -6,47 +6,108 @@ YABAI=/opt/homebrew/bin/yabai
 JQ=/opt/homebrew/bin/jq
 
 # app name (as yabai reports it) -> workspace label from setup-spaces.sh
-PLACES=(
-  "Rex:ws1"
-  "Google Chrome:ws3"
-  "Zalo:ws4"
-  "OpenBot:ws5"
-  "Obsidian:ws9"
-)
+PLACES='{
+  "Rex": "ws1",
+  "Google Chrome": "ws3",
+  "Zalo": "ws4",
+  "OpenBot": "ws5",
+  "Obsidian": "ws9"
+}'
+
+# Opened from here instead of Login Items: when they start before yabai,
+# yabai never gets an accessibility handle to their window and cannot move it.
+LAUNCH=(Zalo)
+
+LOG="$HOME/.cache/yabai/startup-apps.log"
+SECONDS_MAX=120
+SETTLED=3 # passes a window must sit on its workspace before we let it go
 
 # Only once per boot: a yabai restart later must not yank windows back.
-boot=$(sysctl -n kern.boottime | sed -E 's/.*sec = ([0-9]+).*/\1/')
+boot=$(sysctl -n kern.boottime | sed -E 's/^\{ sec = ([0-9]+).*/\1/')
 mark="${TMPDIR:-/tmp}/yabai-startup-apps-${boot}"
-[[ -e $mark ]] && exit 0
-touch "$mark"
+if [[ ${1:-} != --force ]]; then
+  [[ -e $mark ]] && exit 0
+  touch "$mark"
+fi
 
-# Login items open at their own pace, and moving windows across spaces needs
-# the scripting addition, which reload-sa.sh may still be loading.
-pending=("${PLACES[@]}")
-for ((t = 0; t < 60 && ${#pending[@]} > 0; t++)); do
-  left=()
-  for place in "${pending[@]}"; do
-    app=${place%:*}
-    label=${place##*:}
-    ids=$("$YABAI" -m query --windows 2>/dev/null | "$JQ" -r --arg app "$app" '
-      .[] | select(.app == $app and ."is-minimized" == false) | .id
-    ')
-    if [[ -z $ids ]]; then
-      left+=("$place")
-      continue
-    fi
-    target=$("$YABAI" -m query --spaces --space "$label" 2>/dev/null | "$JQ" -r '.index // empty')
-    placed=true
-    for id in $ids; do
-      space=$("$YABAI" -m query --windows --window "$id" 2>/dev/null | "$JQ" -r '.space // empty')
-      [[ -n $target && $space == "$target" ]] && continue
-      "$YABAI" -m window "$id" --space "$label" 2>/dev/null || placed=false
-    done
-    [[ $placed == true ]] || left+=("$place")
-  done
-  pending=("${left[@]+"${left[@]}"}")
-  ((${#pending[@]} > 0)) && sleep 2
+mkdir -p "$(dirname "$LOG")"
+exec >"$LOG" 2>&1
+log() { printf '%s %s\n' "$(date +%T)" "$*"; }
+log "start (boot $boot)"
+
+for app in "${LAUNCH[@]}"; do
+  pgrep -xq "$app" || open -g -a "$app"
 done
 
+# Login items open at their own pace, macOS restores some windows late, and a
+# move can report success while the scripting addition is still loading, so
+# keep checking until each window has stayed put for a few passes.
+seen="" # "id:count" pairs
+count_of() {
+  local pair
+  for pair in $seen; do
+    [[ ${pair%%:*} == "$1" ]] && {
+      echo "${pair##*:}"
+      return
+    }
+  done
+  echo 0
+}
+set_count() {
+  local pair out=""
+  for pair in $seen; do
+    [[ ${pair%%:*} == "$1" ]] || out+="$pair "
+  done
+  seen="$out$1:$2"
+}
+
+end=$((SECONDS + SECONDS_MAX))
+while ((SECONDS < end)); do
+  spaces=$("$YABAI" -m query --spaces 2>/dev/null) || {
+    sleep 2
+    continue
+  }
+  rows=$("$YABAI" -m query --windows 2>/dev/null | "$JQ" -r \
+    --argjson places "$PLACES" --argjson spaces "$spaces" '
+      ($spaces | map({key: (.label // ""), value: .index}) | from_entries) as $idx
+      | .[]
+      | select(."is-minimized" == false)
+      | select($places[.app] != null)
+      | "\(.id) \(.space) \($places[.app]) \($idx[$places[.app]] // "")\t\(.app)"
+    ') || rows=""
+
+  apps_seen=" "
+  pending=0
+  while IFS=$'\t' read -r fields app; do
+    [[ -n $fields ]] || continue
+    read -r id space label target <<<"$fields"
+    apps_seen+="$app|"
+    n=$(count_of "$id")
+    ((n >= SETTLED)) && continue
+    pending=1
+    if [[ -n $target && $space == "$target" ]]; then
+      set_count "$id" $((n + 1))
+    else
+      if out=$("$YABAI" -m window "$id" --space "$label" 2>&1); then
+        log "moved $app ($id) from space $space to $label"
+      else
+        log "failed to move $app ($id) to $label: $out"
+      fi
+      set_count "$id" 0
+    fi
+  done <<<"$rows"
+
+  missing=$(printf '%s' "$PLACES" | "$JQ" -r --arg seen "$apps_seen" '
+    keys[] | . as $app | select($seen | contains($app + "|") | not)
+  ' | paste -sd, -)
+  if ((pending == 0)) && [[ -z $missing ]]; then
+    log "all placed"
+    break
+  fi
+  sleep 2
+done
+[[ -n ${missing:-} ]] && log "never saw: $missing"
+
 "$YABAI" -m space --focus ws1 2>/dev/null
+log "done"
 exit 0
