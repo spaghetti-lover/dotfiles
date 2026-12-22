@@ -16,7 +16,7 @@ PLACES='{
 
 # Opened from here instead of Login Items: when they start before yabai,
 # yabai never gets an accessibility handle to their window and cannot move it.
-LAUNCH=(Zalo)
+LAUNCH=(Rex Zalo)
 
 LOG="$HOME/.cache/yabai/startup-apps.log"
 SECONDS_MAX=120
