@@ -567,6 +567,61 @@ rex.action{
   run  = function(ctx, args) move_tab(1) end,
 }
 
+-- Pane resizing through the server, since the app's own pane.resize refuses to
+-- run in floating layers. The arrow moves the nearest border on that axis.
+local RESIZE_STEP = 0.03  -- fraction of the layer's width or height
+
+local function first_block(node)
+  while node.split do node = node.split.before end
+  return node.block_id
+end
+
+-- The innermost split along `axis` around the block, and whether it's in `node`.
+local function find_split(node, block_id, axis)
+  if not node.split then return nil, node.block_id == block_id end
+  for _, side in ipairs({ "before", "after" }) do
+    local found, inside = find_split(node.split[side], block_id, axis)
+    if inside then
+      if found == nil and node.split.direction == axis then found = node end
+      return found, true
+    end
+  end
+  return nil, false
+end
+
+rex.action{
+  name = "pane_resize", title = "Resize Pane (Any Layer)", repeats = true,
+  args = { direction = "string" },
+  run  = function(ctx, args)
+    local view, err = rex.session.view{}
+    if view == nil then error(err, 0) end
+    local dir = args.direction
+    local horizontal = dir == "left" or dir == "right"
+    local window = active_window(view)
+    for _, layer in ipairs(window.layers) do
+      local node, inside
+      if layer.layout then
+        node, inside = find_split(layer.layout, window.focused_block_id,
+          horizontal and "horizontal" or "vertical")
+      end
+      if inside then
+        if node == nil then return end  -- no border on this axis
+        local step = RESIZE_STEP / node.rect[horizontal and 3 or 4]
+        if dir == "left" or dir == "up" then step = -step end
+        local _, err = rex.call("session.resize_pane", {
+          session_id      = view.session_id,
+          direction       = node.split.direction,
+          before_block_id = first_block(node.split.before),
+          after_block_id  = first_block(node.split.after),
+          ratio           = math.max(0.05, math.min(0.95, node.split.ratio + step)),
+        })
+        if err ~= nil then error(err, 0) end
+        return
+      end
+    end
+  end,
+}
+
 -- Direct keys --------------------------------------------------------------
 
 -- Panes
@@ -577,10 +632,10 @@ rex.bind("ctrl+alt+left", "pane.focus", { direction = "left" })
 rex.bind("ctrl+alt+down", "pane.focus", { direction = "down" })
 rex.bind("ctrl+alt+up", "pane.focus", { direction = "up" })
 rex.bind("ctrl+alt+right", "pane.focus", { direction = "right" })
-rex.bind("ctrl+alt+shift+left", "pane.resize", { direction = "left" })
-rex.bind("ctrl+alt+shift+down", "pane.resize", { direction = "down" })
-rex.bind("ctrl+alt+shift+up", "pane.resize", { direction = "up" })
-rex.bind("ctrl+alt+shift+right", "pane.resize", { direction = "right" })
+rex.bind("ctrl+alt+shift+left", "pane_resize", { direction = "left" })
+rex.bind("ctrl+alt+shift+down", "pane_resize", { direction = "down" })
+rex.bind("ctrl+alt+shift+up", "pane_resize", { direction = "up" })
+rex.bind("ctrl+alt+shift+right", "pane_resize", { direction = "right" })
 
 -- Popups and overlays
 rex.bind("alt+z", "pane.zoom")
