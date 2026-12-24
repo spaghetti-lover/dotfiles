@@ -81,6 +81,15 @@ function M.parse_sany(output, module)
       add(module, line, 1, 1)
     end
   end
+  -- SANY crashes without a location, for example when the module header is missing.
+  if #found == 0 and output:find("Fatal errors while parsing", 1, true) then
+    add(
+      module,
+      ("SANY can't parse this file. Does it start with `---- MODULE %s ----` and end with `====`?"):format(module),
+      1,
+      1
+    )
+  end
   return found
 end
 
@@ -108,6 +117,10 @@ function M.translate()
     return
   end
   local buf = vim.api.nvim_get_current_buf()
+  if vim.fn.search([[--\(fair\s\+\)\?algorithm]], "nw") == 0 then
+    vim.notify("No PlusCal algorithm here; plain TLA+ needs no translation", vim.log.levels.WARN, { title = "PlusCal" })
+    return
+  end
   local tick = vim.b[buf].changedtick
   local dir = vim.fn.tempname()
   local copy = vim.fs.joinpath(dir, vim.fs.basename(vim.api.nvim_buf_get_name(buf)))
