@@ -109,5 +109,22 @@ done
 [[ -n ${missing:-} ]] && log "never saw: $missing"
 
 "$YABAI" -m space --focus ws1 2>/dev/null
+
+# An app that started alongside yabai can sit on the right workspace and still
+# have no accessibility handle, so yabai cannot tile it. Only a yabai restart
+# picks it up. It comes last because it may kill this script, and the mark stops
+# the next run from getting this far again.
+stuck=$("$YABAI" -m query --windows 2>/dev/null | "$JQ" -r --argjson places "$PLACES" '
+  [.[]
+    | select($places[.app] != null and ."is-minimized" == false)
+    | select(."has-ax-reference" == false)
+    | "\(.app) (\(.id))"] | join(", ")
+')
+if [[ -n $stuck ]]; then
+  log "no accessibility handle: $stuck; restarting yabai"
+  touch "$mark"
+  "$YABAI" --restart-service
+fi
+
 log "done"
 exit 0
