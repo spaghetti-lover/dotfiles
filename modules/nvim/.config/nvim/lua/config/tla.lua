@@ -120,6 +120,33 @@ function M.linter()
   }
 end
 
+-- Start a new or empty spec with its module header, like the Toolbox.
+function M.new_spec()
+  local buf = vim.api.nvim_get_current_buf()
+  -- Once loading ends, or nvim marks the buffer unmodified and moves the cursor back to the top.
+  vim.schedule(function()
+    if not vim.api.nvim_buf_is_valid(buf) or vim.bo[buf].buftype ~= "" or not vim.bo[buf].modifiable then
+      return
+    end
+    local name = vim.api.nvim_buf_get_name(buf)
+    local empty = vim.deep_equal(vim.api.nvim_buf_get_lines(buf, 0, -1, false), { "" })
+    if not empty or not name:match("%.tla$") then
+      return
+    end
+    local title = (" MODULE %s "):format(vim.fn.fnamemodify(name, ":t:r"))
+    local dashes = math.max(77 - #title, 8)
+    local left = math.floor(dashes / 2)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, {
+      ("-"):rep(left) .. title .. ("-"):rep(dashes - left),
+      "",
+      ("="):rep(77),
+    })
+    for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+      vim.api.nvim_win_set_cursor(win, { 2, 0 })
+    end
+  end)
+end
+
 -- Translate a copy, so pcal leaves no .old file and the result is one undo step.
 function M.translate()
   if not ready() then

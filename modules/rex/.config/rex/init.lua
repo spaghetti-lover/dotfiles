@@ -886,8 +886,6 @@ rex.bind("alt+d", "dev_toggle")
 for i = 1, 9 do
   rex.bind("alt+" .. i, "client.tab.goto", { index = i })
 end
-rex.bind("alt+left", "client.tab.previous")
-rex.bind("alt+right", "client.tab.next")
 rex.bind("alt+shift+left", "tab_move_backward")
 rex.bind("alt+shift+right", "tab_move_forward")
 

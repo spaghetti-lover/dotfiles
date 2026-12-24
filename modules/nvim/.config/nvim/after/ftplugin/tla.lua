@@ -2,6 +2,7 @@ local tla = require("config.tla")
 local tlc = require("config.tlc")
 
 vim.bo.commentstring = "\\* %s"
+tla.new_spec()
 
 vim.keymap.set("n", "<localleader>c", tla.check, { buffer = true, desc = "TLA+ Model Check (TLC)" })
 vim.keymap.set("n", "<localleader>t", tla.translate, { buffer = true, desc = "TLA+ Translate PlusCal" })
