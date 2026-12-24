@@ -277,8 +277,8 @@ rex.action{
   end,
 }
 
--- Floating panes -------------------------------------------------------------
--- Toggled floating blocks, like Zellij's floating pane or a tmux popup. Hiding
+-- Popups ---------------------------------------------------------------------
+-- Toggled single-pane popups, like Zellij's floating pane or a tmux popup. Hiding
 -- detaches the block so it keeps running; showing floats it in the active
 -- window again. Each kind is found by its label prefix: a block whose label
 -- starts with `kind` is hidden when shown, and one labelled exactly `label` is
@@ -320,11 +320,41 @@ local function runs_program(sid, block_id, program)
   return false
 end
 
+-- Take panes out of the window, leaving them running.
+local function detach(view, block_ids)
+  local sid = view.session_id
+  for _, id in ipairs(block_ids) do
+    rex.call("session.detach_block", { session_id = sid, block_id = id })
+  end
+  -- Focus moves to the last used pane, which reopens its layer if that was
+  -- minimized: minimize it again.
+  for _, l in ipairs(active_window(view).layers) do
+    if l.state == "minimized" then
+      rex.call("session.set_layer_state", {
+        session_id = sid, layer_id = l.layer_id, state = "minimized",
+      })
+    end
+  end
+end
+
+-- Open a floating layer holding a detached pane. A pane can only enter a layer
+-- beside another one, so open it with a placeholder, move the pane in, then
+-- close the placeholder.
+local function float_detached(sid, block_id, bounds)
+  local created, err = rex.session.new_layer{
+    bounds = bounds,
+    layout = rex.layout.block{ flavor = SHELL, options = { command = { "sleep", "30" } } },
+  }
+  if created == nil then error(err, 0) end
+  local placeholder = created.block_ids[1]
+  rex.call("session.move_block", { session_id = sid, block_id = block_id, anchor_block_id = placeholder })
+  rex.call("block.close", { session_id = sid, block_id = placeholder })
+end
+
 -- `make(view)` returns the label and block options for this toggle, plus the
 -- program the block should be running, if any; a block with that label is
 -- reused while it still runs it, otherwise one is created with those options.
-local function toggle_float(kind, make, bounds)
-  bounds = bounds or FLOAT_BOUNDS
+local function toggle_float(kind, make)
   local view, err = rex.session.view{}
   if view == nil then error(err, 0) end
   local sid = view.session_id
@@ -332,7 +362,7 @@ local function toggle_float(kind, make, bounds)
   -- Shown in this window: hide it.
   local layer, block = find_float_layer(active_window(view), kind)
   if layer ~= nil and layer.state ~= "minimized" then
-    rex.call("session.detach_block", { session_id = sid, block_id = block.block_id })
+    detach(view, { block.block_id })
     return
   end
 
@@ -351,7 +381,7 @@ local function toggle_float(kind, make, bounds)
 
   if float == nil then
     local _, err = rex.session.new_layer{
-      bounds = bounds,
+      bounds = FLOAT_BOUNDS,
       focus  = true,
       layout = rex.layout.block{ flavor = SHELL, label = label, options = options },
     }
@@ -359,41 +389,23 @@ local function toggle_float(kind, make, bounds)
     return
   end
 
-  -- A block can only enter a layer beside another block, so open the layer
-  -- with a placeholder, move the floating block in, then close the placeholder.
-  local created, err = rex.session.new_layer{
-    bounds = bounds,
-    layout = rex.layout.block{ flavor = SHELL, options = { command = { "sleep", "30" } } },
-  }
-  if created == nil then error(err, 0) end
-  local placeholder = created.block_ids[1]
-  rex.call("session.move_block", { session_id = sid, block_id = float, anchor_block_id = placeholder })
-  rex.call("block.close", { session_id = sid, block_id = placeholder })
+  float_detached(sid, float, FLOAT_BOUNDS)
   rex.call("session.focus_block", { session_id = sid, block_id = float })
 end
 
--- A floating shell, one per session.
-rex.action{
-  name  = "floating_pane_toggle",
-  title = "Toggle Floating Pane",
-  run   = function(ctx, args)
-    toggle_float("floating", function() return "floating", { cwd = HOME } end)
-  end,
-}
+-- Folder and lazygit popup ---------------------------------------------------
+-- Lazygit opens one popup per folder: toggling from a pane in another folder
+-- opens a new one there. Quitting it closes the popup.
 
--- Lazygit / Neovim popups ----------------------------------------------------
--- One per folder: toggling from a pane in another folder opens a new one
--- there. Quitting the program closes the popup.
-
--- The focused pane's working directory: the shell's OSC 7 report
+-- The working directory of a pane, the focused one by default: the shell's OSC 7 report
 -- (file://host/path, percent-encoded) when it sends one, else the cwd of the
 -- pane's foreground process (bash on remote hosts reports no OSC 7).
-local function focused_dir(view)
+local function focused_dir(view, block_id)
   local window = active_window(view)
   local function call(method)
     return rex.call("block.method", {
       session_id = view.session_id,
-      block_id   = window.focused_block_id,
+      block_id   = block_id or window.focused_block_id,
       method     = method,
     }) or {}
   end
@@ -407,7 +419,7 @@ local function focused_dir(view)
 end
 
 -- A toggled popup running `program` in the focused pane's folder.
-local function popup_action(name, title, program, bounds)
+local function popup_action(name, title, program)
   local kind = name .. ":"
   rex.action{
     name  = name,
@@ -419,14 +431,240 @@ local function popup_action(name, title, program, bounds)
           cwd     = dir,
           command = { "sh", "-lc", "exec " .. program },
         }, program:match("^%S+")
-      end, bounds)
+      end)
     end,
   }
 end
 
 popup_action("lazygit_popup", "Lazygit Popup", "lazygit")
--- `nvim .` opens the folder, not the dashboard; the editor gets the whole window.
-popup_action("nvim_popup", "Neovim Popup", "nvim .", { 0, 0, 1, 1 })
+
+-- Floating blocks ------------------------------------------------------------
+-- A floating layer that works like a tab of its own: split, focus, resize and
+-- close panes in it as usual. One of each kind per tab. It goes away when its
+-- last pane closes.
+--
+-- Hiding detaches every pane, since the app shows a button for each minimized
+-- layer. While hidden, a pane's label records where it goes back:
+--   hidden|<kind>|<window>|<* if focused>|<path>|<its own label>
+-- The path has one step per split from the root, e.g. h600a: a horizontal
+-- split at 0.600, on the after side.
+
+-- Layers have no labels. The block's first pane carries one, but it may have
+-- been closed, so fall back to a layer with these bounds that no popup owns.
+local function find_block_layer(window, kind, bounds)
+  local layer, pane = find_float_layer(window, kind)
+  if layer ~= nil then return layer, pane end
+  for i = #window.layers, 1, -1 do  -- front to back
+    local l = window.layers[i]
+    local match = l.kind ~= "tiled"
+    for k = 1, 4 do
+      match = match and math.abs(l.bounds[k] - bounds[k]) < 0.001
+    end
+    for _, b in ipairs(l.blocks or {}) do
+      for _, other in ipairs({ "nvim:", "floating", "lazygit_popup:", "dev:" }) do
+        if has_prefix(b.label, other) then match = false end
+      end
+    end
+    if match then return l end
+  end
+end
+
+local function window_key(window)
+  return window.window_id:sub(-12)
+end
+
+local function hide_block(view, layer, kind)
+  local window = active_window(view)
+  local ids, labels, own = {}, {}, {}
+  for _, b in ipairs(layer.blocks) do own[b.block_id] = b.label or "" end
+  local fits = true
+  local function walk(node, path)
+    if node.split then
+      local step = ("%s%03d"):format(node.split.direction:sub(1, 1),
+        math.max(1, math.min(999, math.floor(node.split.ratio * 1000 + 0.5))))
+      walk(node.split.before, path .. step .. "b")
+      walk(node.split.after, path .. step .. "a")
+      return
+    end
+    local id = node.block_id
+    ids[#ids + 1] = id
+    labels[id] = table.concat({ "hidden", kind, window_key(window),
+      id == window.focused_block_id and "*" or "", path, own[id] or "" }, "|")
+    fits = fits and #labels[id] <= 128  -- Rex's limit
+  end
+  walk(layer.layout, "")
+
+  if not fits then
+    local _, err = rex.call("session.set_layer_state", {
+      session_id = view.session_id, layer_id = layer.layer_id, state = "minimized",
+    })
+    if err ~= nil then error(err, 0) end
+    return
+  end
+  for _, id in ipairs(ids) do
+    local _, err = rex.call("session.set_block_label", {
+      session_id = view.session_id, block_id = id, label = labels[id],
+    })
+    if err ~= nil then error(err, 0) end
+  end
+  detach(view, ids)
+end
+
+-- The hidden panes of this tab's block, else of one whose tab was closed.
+local function hidden_panes(view, kind)
+  local live, groups, order = {}, {}, {}
+  for _, w in ipairs(view.windows) do live[window_key(w)] = true end
+  local list = rex.call("session.list_blocks", { session_id = view.session_id })
+  for _, b in ipairs(list and list.blocks or {}) do
+    local k, win, focus, path, label =
+      (b.label or ""):match("^hidden|([^|]*)|([^|]*)|([^|]*)|([^|]*)|(.*)$")
+    if k == kind and b.placement ~= "placed" then
+      if groups[win] == nil then
+        groups[win] = {}
+        order[#order + 1] = win
+      end
+      table.insert(groups[win], { id = b.block_id, focus = focus == "*", path = path, label = label })
+    end
+  end
+  local own = groups[window_key(active_window(view))]
+  if own ~= nil then return own end
+  for _, win in ipairs(order) do
+    if not live[win] then return groups[win] end
+  end
+end
+
+-- Rebuild the split tree from the panes' paths. Panes that exited while hidden
+-- are missing; their neighbour takes the space.
+local function split_tree(panes, depth)
+  if #panes == 1 then return panes[1] end
+  local before, after, dir, ratio = {}, {}, nil, nil
+  for _, p in ipairs(panes) do
+    local d, r, side = p.path:sub(depth * 5 + 1, depth * 5 + 5):match("^(%a)(%d+)(%a)$")
+    dir, ratio = dir or d, ratio or r
+    table.insert(side == "b" and before or after, p)
+  end
+  if #before == 0 or #after == 0 then
+    return split_tree(#before == 0 and after or before, depth + 1)
+  end
+  return {
+    direction = dir == "v" and "vertical" or "horizontal",
+    ratio     = tonumber(ratio) / 1000,
+    before    = split_tree(before, depth + 1),
+    after     = split_tree(after, depth + 1),
+  }
+end
+
+local function first_pane(tree)
+  while tree.before do tree = tree.before end
+  return tree
+end
+
+local function show_hidden(sid, panes, bounds)
+  local tree = split_tree(panes, 0)
+  float_detached(sid, first_pane(tree).id, bounds)
+  -- The first pane fills the space of its whole subtree; carve out the rest.
+  local function place(node)
+    if not node.before then return end
+    rex.call("session.move_block", {
+      session_id      = sid,
+      block_id        = first_pane(node.after).id,
+      anchor_block_id = first_pane(node.before).id,
+      direction       = node.direction,
+      side            = "after",
+      ratio           = node.ratio,
+    })
+    place(node.before)
+    place(node.after)
+  end
+  place(tree)
+  local focus = first_pane(tree)
+  for _, p in ipairs(panes) do
+    rex.call("session.set_block_label", { session_id = sid, block_id = p.id, label = p.label })
+    if p.focus then focus = p end
+  end
+  rex.call("session.focus_block", { session_id = sid, block_id = focus.id })
+end
+
+-- After a Rex restart the first pane is a plain shell: start its program again
+-- in the same spot.
+local function revive(view, kind, make, block_id)
+  local sid = view.session_id
+  local options, program = make(view, block_id)
+  if program == nil or runs_program(sid, block_id, program) then return end
+  local split = rex.call("session.new_split", {
+    session_id = sid,
+    anchor_id  = block_id,
+    direction  = "horizontal",
+    side       = "after",
+    focus      = true,
+    layout     = rex.layout.block{ flavor = SHELL, label = kind, options = options },
+  })
+  if split ~= nil then
+    rex.call("block.close", { session_id = sid, block_id = block_id })
+  end
+end
+
+-- `make(view, block_id)` returns the first pane's options, using that pane's
+-- folder (default: the focused pane's), and the program it runs, if any.
+local function toggle_block(kind, bounds, make)
+  local view, err = rex.session.view{}
+  if view == nil then error(err, 0) end
+  local sid = view.session_id
+  local layer, pane = find_block_layer(active_window(view), kind, bounds)
+
+  if layer ~= nil and layer.state ~= "minimized" then
+    return hide_block(view, layer, kind)
+  end
+
+  if layer ~= nil then
+    local _, err = rex.call("session.set_layer_state", {
+      session_id = sid, layer_id = layer.layer_id, state = "normal", focus = true,
+    })
+    if err ~= nil then error(err, 0) end
+    if pane ~= nil then revive(view, kind, make, pane.block_id) end
+    return
+  end
+
+  local panes = hidden_panes(view, kind)
+  if panes ~= nil then
+    show_hidden(sid, panes, bounds)
+    for _, p in ipairs(panes) do
+      if p.label == kind then revive(view, kind, make, p.id) end
+    end
+    return
+  end
+
+  local _, err = rex.session.new_layer{
+    bounds = bounds,
+    focus  = true,
+    layout = rex.layout.block{ flavor = SHELL, label = kind, options = (make(view)) },
+  }
+  if err ~= nil then error(err, 0) end
+end
+
+-- A floating block that starts with a shell.
+rex.action{
+  name  = "floating_pane_toggle",
+  title = "Toggle Floating Block",
+  run   = function(ctx, args)
+    toggle_block("floating", FLOAT_BOUNDS, function() return { cwd = HOME } end)
+  end,
+}
+
+-- A full-window block that starts with Neovim in the focused pane's folder.
+-- `nvim .` opens the folder, not the dashboard.
+rex.action{
+  name  = "nvim_popup",
+  title = "Toggle Neovim Block",
+  run   = function(ctx, args)
+    toggle_block("nvim:", { 0, 0, 1, 1 }, function(view, block_id)
+      return {
+        cwd     = focused_dir(view, block_id),
+        command = { "sh", "-lc", "exec nvim ." },
+      }, "nvim"
+    end)
+  end,
+}
 
 -- Dev server panes ----------------------------------------------------------
 -- Claude's rex-dev skill runs dev servers in minimized floating panes labelled
