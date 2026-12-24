@@ -6,7 +6,7 @@ version=1.7.4
 sha256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 jar="$HOME/.local/share/tla/tla2tools.jar" # nvim's lua/config/tla.lua reads it here
 
-if [[ "$(uname -s)" == Linux ]] && ! command -v java >/dev/null; then
+if ! mise exec -- java -version &>/dev/null; then
   mise use --global java@temurin-25
 fi
 

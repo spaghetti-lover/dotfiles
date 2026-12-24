@@ -38,10 +38,18 @@ command -v brew >/dev/null || {
 }
 
 file="$(mktemp -t dotfiles-brewfile.XXXXXX)"
-trap 'rm -f "$file"' EXIT
+trap 'rm -f "$file" "$file.brew"' EXIT
 brewfile >"$file"
 if [[ "$mode" == --check ]]; then
   brew bundle check --verbose --file="$file"
 else
+  # On macOS mise provides Go, and brew would install its own for the `go` entries.
+  if [[ "$platform" == macos ]] && grep -q '^go ' "$file"; then
+    grep -v '^go ' "$file" >"$file.brew"
+    brew bundle install --file="$file.brew"
+    export MISE_GLOBAL_CONFIG_FILE="$repo/modules/langs/.config/mise/config.toml"
+    mise -C / install go
+    PATH="$(mise -C / where go)/bin:$PATH"
+  fi
   brew bundle install --file="$file"
 fi

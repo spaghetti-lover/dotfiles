@@ -60,6 +60,10 @@ alias t='tmux attach || tmux new -s main'
 alias os='nvim ~/.zshrc'
 alias ss='source ~/.zshrc'
 
+if command -v mise >/dev/null; then
+  eval "$(mise activate zsh)"
+fi
+
 if command -v npm >/dev/null; then
   export NODE_PATH="${NODE_PATH:+$NODE_PATH:}$(npm root -g)"
 fi
@@ -67,10 +71,6 @@ fi
 bindkey -v
 if zle -l | command grep -qx autosuggest-accept; then
   bindkey ^F autosuggest-accept
-fi
-
-if command -v mise >/dev/null; then
-  eval "$(mise activate zsh)"
 fi
 
 for config in "$HOME/.config/zsh/"*.zsh(N); do

@@ -1,0 +1,16 @@
+# macOS toolchains; Omarchy keeps its own config here. `mise use -g` edits this file.
+[tools]
+go = "latest"
+java = "latest"
+julia = "latest"
+node = "latest"
+python = "3.15"
+ruby = ["4.0", "3.3"] # the first is the default
+rust = "latest"
+zig = "latest"
+
+# Their Homebrew formulae would pull Go or Node back in.
+golangci-lint = "latest"
+prettier = "latest"
+staticcheck = "latest"
+"npm:@alibaba-group/open-code-review" = "latest"
