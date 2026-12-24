@@ -4,12 +4,21 @@ local M = {}
 local jar = vim.fn.expand("~/.local/share/tla/tla2tools.jar")
 local pcal_ns = vim.api.nvim_create_namespace("pcal")
 
+-- mise's shim first: nvim's PATH can lack it, and macOS's /usr/bin/java is only a stub that fails.
+local function java_bin()
+  local shim = vim.fn.expand("~/.local/share/mise/shims/java")
+  return vim.fn.executable(shim) == 1 and shim or "java"
+end
+
 local function java(...)
-  return { "java", "-XX:+UseParallelGC", "-cp", jar, ... }
+  -- SANY unpacks the standard modules into the temp directory, where parallel runs corrupt each other's.
+  local tmp = vim.fn.tempname()
+  vim.fn.mkdir(tmp, "p")
+  return { java_bin(), "-XX:+UseParallelGC", "-Djava.io.tmpdir=" .. tmp, "-cp", jar, ... }
 end
 
 local function ready()
-  local missing = vim.fn.executable("java") == 0 and "java" or not vim.uv.fs_stat(jar) and jar
+  local missing = vim.fn.executable(java_bin()) == 0 and "java" or not vim.uv.fs_stat(jar) and jar
   if missing then
     vim.notify(
       ("tla: %s not found, run `make install MODULES=tla` in the dotfiles"):format(missing),
@@ -97,13 +106,13 @@ function M.linter()
   local path = vim.api.nvim_buf_get_name(0)
   return {
     name = "sany",
-    cmd = "java",
+    cmd = java_bin(),
     args = vim.list_slice(java("tla2sany.SANY"), 2),
     cwd = vim.fs.dirname(path), -- where SANY looks for extended modules
     stream = "both",
     ignore_exitcode = true,
     condition = function()
-      return vim.fn.executable("java") == 1 and vim.uv.fs_stat(jar) ~= nil
+      return vim.fn.executable(java_bin()) == 1 and vim.uv.fs_stat(jar) ~= nil
     end,
     parser = function(output)
       return M.parse_sany(output, vim.fn.fnamemodify(path, ":t:r"))
@@ -157,31 +166,137 @@ function M.translate()
   )
 end
 
-function M.edit_config()
-  local cfg = vim.fn.expand("%:p:r") .. ".cfg"
-  vim.cmd.split(vim.fn.fnameescape(cfg))
-  if not vim.uv.fs_stat(cfg) and vim.api.nvim_buf_line_count(0) == 1 and vim.fn.getline(1) == "" then
-    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "SPECIFICATION Spec", "\\* CONSTANT N = 3", "\\* INVARIANT TypeOK" })
+-- The spec and its model, from a buffer of either.
+local function paths()
+  local root = vim.fn.fnamemodify(require("config.tlc").panel_spec() or vim.fn.expand("%:p"), ":r")
+  return root .. ".tla", root .. ".cfg"
+end
+
+local function default_config(spec)
+  local text = "\n" .. table.concat(vim.fn.readfile(spec), "\n")
+  local function defines(name)
+    return text:find("\n%s*" .. name .. "%s*==") ~= nil
   end
+  local lines = defines("Spec") and { "SPECIFICATION Spec" } or { "INIT Init", "NEXT Next" }
+  if defines("TypeOK") then
+    table.insert(lines, "INVARIANT TypeOK")
+  end
+  local needs_values = text:find("\n%s*CONSTANTS?%f[%W]") ~= nil
+  if needs_values then
+    table.insert(lines, "\\* CONSTANT N = 3")
+  end
+  return lines, needs_values
+end
+
+local config_win ---@type snacks.win?
+
+local function save(path)
+  local buf = vim.fn.bufnr(path)
+  if buf ~= -1 and vim.api.nvim_buf_is_loaded(buf) then
+    vim.api.nvim_buf_call(buf, function()
+      vim.cmd("silent update")
+    end)
+  end
+end
+
+-- Float over the spec; closing it saves.
+function M.toggle_config()
+  if config_win and config_win:valid() then
+    return config_win:close()
+  end
+  local spec, cfg = paths()
+  save(spec)
+  local buf = vim.fn.bufadd(cfg)
+  vim.fn.bufload(buf)
+  if not vim.uv.fs_stat(cfg) and vim.api.nvim_buf_line_count(buf) == 1 then
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, (default_config(spec)))
+  end
+  config_win = Snacks.win({
+    buf = buf,
+    position = "float",
+    width = 0.5,
+    height = 0.4,
+    border = "rounded",
+    title = (" %s "):format(vim.fs.basename(cfg)),
+    footer = " q save and close · \\c check ",
+    footer_pos = "right",
+    keys = { q = "close", ["<localleader>m"] = "close", ["<localleader>c"] = M.check },
+    on_close = function()
+      save(cfg)
+    end,
+  })
+end
+
+-- Write a default model if there is none; false when it needs the user to fill in constants.
+local function ensure_config(spec, cfg)
+  if vim.uv.fs_stat(cfg) then
+    return true
+  end
+  local lines, needs_values = default_config(spec)
+  if needs_values then
+    vim.notify("Give the constants a value, then check again", vim.log.levels.WARN, { title = "TLC" })
+    M.toggle_config()
+    return false
+  end
+  vim.fn.writefile(lines, cfg)
+  return true
+end
+
+local function checks_deadlock(line)
+  return line:match("^%s*CHECK_DEADLOCK%s+(%u+)")
+end
+
+-- The Toolbox's "Deadlock" checkbox: flip it in the model and check again.
+function M.toggle_deadlock()
+  local spec, cfg = paths()
+  save(spec)
+  save(cfg)
+  if not ensure_config(spec, cfg) then
+    return
+  end
+  local lines, value = vim.fn.readfile(cfg), "FALSE"
+  local at = #lines + 1
+  for i, line in ipairs(lines) do
+    local current = checks_deadlock(line)
+    if current then
+      at, value = i, current == "FALSE" and "TRUE" or "FALSE"
+    end
+  end
+  lines[at] = "CHECK_DEADLOCK " .. value
+  vim.fn.writefile(lines, cfg)
+  local buf = vim.fn.bufnr(cfg)
+  if buf ~= -1 and vim.api.nvim_buf_is_loaded(buf) then
+    vim.api.nvim_buf_call(buf, function()
+      vim.cmd("silent edit!")
+    end)
+  end
+  M.check()
 end
 
 function M.check()
   if not ready() then
     return
   end
-  vim.cmd("silent update")
-  local spec = vim.fn.expand("%:p")
-  local cfg = vim.fn.expand("%:p:r") .. ".cfg"
-  if not vim.uv.fs_stat(cfg) then
-    vim.notify("No model yet: edit and save this .cfg, then check again", vim.log.levels.WARN, { title = "TLC" })
-    return M.edit_config()
+  local spec, cfg = paths()
+  save(spec)
+  save(cfg)
+  if config_win and config_win:valid() then
+    config_win:close()
   end
-  -- Keep TLC's states out of the project; one directory per spec, because -cleanup empties it.
-  local states = vim.fs.joinpath(vim.fn.stdpath("cache"), "tlc", vim.fn.sha256(spec):sub(1, 16))
+  if not ensure_config(spec, cfg) then
+    return
+  end
+  -- Keep TLC's states out of the project; TLC refuses to share a directory between runs in the same second.
+  local states = vim.fn.tempname()
   vim.fn.mkdir(states, "p")
-  Snacks.terminal.open(
-    java("tlc2.TLC", "-workers", "auto", "-cleanup", "-metadir", states, "-config", cfg, spec),
-    { cwd = vim.fs.dirname(spec), interactive = false, win = { position = "bottom" } }
+  require("config.tlc").run(
+    spec,
+    java("tlc2.TLC", "-tool", "-workers", "auto", "-metadir", states, "-config", cfg, spec),
+    M.parse_sany,
+    states,
+    vim.iter(vim.fn.readfile(cfg)):any(function(line)
+      return checks_deadlock(line) == "FALSE"
+    end)
   )
 end
 
