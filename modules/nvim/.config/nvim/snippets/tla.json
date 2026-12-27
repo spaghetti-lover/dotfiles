@@ -1,0 +1,159 @@
+{
+  "Spec skeleton": {
+    "prefix": "spec",
+    "body": [
+      "VARIABLES ${1:x}",
+      "",
+      "vars == <<$1>>",
+      "",
+      "TypeOK == /\\\\ ${2:TRUE}",
+      "",
+      "Init == /\\\\ ${3:x = 0}",
+      "",
+      "Next == \\\\/ ${4:UNCHANGED vars}",
+      "",
+      "Spec == Init /\\\\ [][Next]_vars",
+      "$0"
+    ],
+    "description": "Variables, Init, Next and Spec"
+  },
+  "Init": {
+    "prefix": "init",
+    "body": "Init == /\\\\ ${1:x} = ${2:0}$0",
+    "description": "Initial states"
+  },
+  "Next": {
+    "prefix": "next",
+    "body": "Next == \\\\/ ${1:Action}$0",
+    "description": "Next-state action"
+  },
+  "Spec formula": {
+    "prefix": "specf",
+    "body": "Spec == Init /\\\\ [][Next]_${1:vars}$0",
+    "description": "Behavior formula"
+  },
+  "Spec with fairness": {
+    "prefix": "specfair",
+    "body": "Spec == Init /\\\\ [][Next]_${1:vars} /\\\\ WF_$1(${2:Next})$0",
+    "description": "Behavior formula with weak fairness"
+  },
+  "TypeOK": {
+    "prefix": "typeok",
+    "body": "TypeOK == /\\\\ ${1:x} \\\\in ${2:Nat}$0",
+    "description": "Type invariant"
+  },
+  "Action": {
+    "prefix": "action",
+    "body": [
+      "${1:Action} ==",
+      "  /\\\\ ${2:guard}",
+      "  /\\\\ ${3:x}' = ${4:x}",
+      "  /\\\\ UNCHANGED ${5:<<y>>}$0"
+    ],
+    "description": "Action with a guard"
+  },
+  "Operator": {
+    "prefix": "op",
+    "body": "${1:Op}(${2:x}) == $0",
+    "description": "Operator definition"
+  },
+  "Recursive operator": {
+    "prefix": "rec",
+    "body": [
+      "RECURSIVE ${1:Op}(_)",
+      "$1(${2:n}) == IF ${3:n = 0} THEN ${4:0} ELSE ${5:$1($2 - 1)}$0"
+    ],
+    "description": "Recursive operator"
+  },
+  "For all": {
+    "prefix": [
+      "forall",
+      "all"
+    ],
+    "body": "\\\\A ${1:x} \\\\in ${2:S} : $0",
+    "description": "For all"
+  },
+  "There exists": {
+    "prefix": "exists",
+    "body": "\\\\E ${1:x} \\\\in ${2:S} : $0",
+    "description": "There exists"
+  },
+  "Choose": {
+    "prefix": "choose",
+    "body": "CHOOSE ${1:x} \\\\in ${2:S} : $0",
+    "description": "Some fixed element that satisfies a test"
+  },
+  "If": {
+    "prefix": "if",
+    "body": "IF ${1:p} THEN ${2:a} ELSE ${3:b}$0",
+    "description": "Conditional expression"
+  },
+  "Case": {
+    "prefix": "case",
+    "body": [
+      "CASE ${1:p} -> ${2:a}",
+      "  [] ${3:q} -> ${4:b}",
+      "  [] OTHER -> ${5:c}$0"
+    ],
+    "description": "Case expression"
+  },
+  "Let": {
+    "prefix": "let",
+    "body": [
+      "LET ${1:x} == ${2:e}",
+      "IN  $0"
+    ],
+    "description": "Local definition"
+  },
+  "Except": {
+    "prefix": "except",
+    "body": "[${1:f} EXCEPT ![${2:x}] = ${3:@}]$0",
+    "description": "Function changed at one argument"
+  },
+  "Function": {
+    "prefix": "fn",
+    "body": "[${1:x} \\\\in ${2:S} |-> ${3:e}]$0",
+    "description": "Function"
+  },
+  "Record": {
+    "prefix": "record",
+    "body": "[${1:field} |-> ${2:value}]$0",
+    "description": "Record"
+  },
+  "Set filter": {
+    "prefix": "setfilter",
+    "body": "{${1:x} \\\\in ${2:S} : ${3:P}\\}$0",
+    "description": "Elements of a set that satisfy a test"
+  },
+  "Set map": {
+    "prefix": "setmap",
+    "body": "{${1:e} : ${2:x} \\\\in ${3:S}\\}$0",
+    "description": "An expression for every element of a set"
+  },
+  "Unchanged": {
+    "prefix": "unchanged",
+    "body": "UNCHANGED <<${1:x}>>$0",
+    "description": "Variables that stay the same"
+  },
+  "Instance": {
+    "prefix": "instance",
+    "body": "${1:M} == INSTANCE ${2:Module} WITH ${3:x} <- ${4:y}$0",
+    "description": "Named instance"
+  },
+  "PlusCal algorithm": {
+    "prefix": [
+      "pluscal",
+      "algorithm"
+    ],
+    "body": [
+      "(* --algorithm ${1:name}",
+      "variables",
+      "  ${2:x = 0};",
+      "begin",
+      "  ${3:Start}:",
+      "    ${4:skip};$0",
+      "end algorithm; *)"
+    ],
+    "description": "PlusCal algorithm; \\t translates it"
+  }
+}

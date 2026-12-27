@@ -85,6 +85,45 @@ local function plain_value(operator, value)
   return rest:match("^[%w_%s{},]*$") or rest:find("[%w_}]%s+[%a_][%w_]*%s*=") or rest:find("<-", 1, true)
 end
 
+-- Names the model takes from the spec, and expressions that contain some. Columns are 0-based.
+---@return {line: integer, col: integer, name?: string, expr?: string}[]
+function M.mentions(lines)
+  local found = {}
+  for i, entry in ipairs(M.parse(lines)) do
+    local head = entry.disabled and #lines[i]:match("^%s*\\%*%s*%u+")
+      or #entry.indent + (entry.keyword and #entry.keyword or 0)
+    local start = entry.body ~= "" and lines[i]:find(entry.body, head + 1, true)
+    if start and entry.section and entry.section ~= "CHECK_DEADLOCK" then
+      local function add(col, name, expr)
+        table.insert(found, { line = i, col = start + col - 2, name = name, expr = expr })
+      end
+      local constant = entry.section == "CONSTANT"
+      local operator, at, value = entry.body:match("^[%w_]+%s*([=<]%-?)%s*()(.+)$")
+      if constant and operator and not plain_value(operator, value) then
+        add(1, entry.body:match("^[%w_]+"))
+        add(at, nil, value)
+      elseif constant then
+        for col, name in entry.body:gmatch("()([%w_]+)%s*=") do
+          add(col, name)
+        end
+        for col, name, to, definition in entry.body:gmatch("()([%w_]+)%s*<%-%s*()([%w_]*)") do
+          add(col, name)
+          if definition ~= "" then
+            add(to, definition)
+          end
+        end
+      elseif FORMULAS[entry.section] and not only_names(entry.body) then
+        add(1, nil, entry.body)
+      else
+        for col, name in entry.body:gmatch("()([%w_]+)") do
+          add(col, name)
+        end
+      end
+    end
+  end
+  return found
+end
+
 ---@class tla.Model
 ---@field cfg string[] lines for TLC
 ---@field module string[] the generated module

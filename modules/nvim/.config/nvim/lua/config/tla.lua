@@ -104,22 +104,55 @@ function M.parse_sany(output, module)
   return found
 end
 
+-- SANY only reads files, so check copies of the spec and of the unsaved modules next to it.
 function M.linter()
   local path = vim.api.nvim_buf_get_name(0)
+  local folder, dir = vim.fs.dirname(path), vim.fn.tempname()
+  vim.fn.mkdir(dir, "p")
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    local name = vim.api.nvim_buf_get_name(buf)
+    local unsaved = vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].modified and name:match("%.tla$")
+    if name == path or (unsaved and vim.fs.dirname(name) == folder) then
+      local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+      vim.fn.writefile(lines, vim.fs.joinpath(dir, vim.fs.basename(name)))
+    end
+  end
+  local args = vim.list_slice(java("-DTLA-Library=" .. folder, "tla2sany.SANY", vim.fs.basename(path)), 2)
   return {
     name = "sany",
     cmd = java_bin(),
-    args = vim.list_slice(java("tla2sany.SANY"), 2),
-    cwd = vim.fs.dirname(path), -- where SANY looks for extended modules
+    args = args,
+    append_fname = false,
+    cwd = dir,
     stream = "both",
     ignore_exitcode = true,
     condition = function()
       return vim.fn.executable(java_bin()) == 1 and vim.uv.fs_stat(jar) ~= nil
     end,
     parser = function(output)
+      vim.fn.delete(dir, "rf")
       return M.parse_sany(output, vim.fn.fnamemodify(path, ":t:r"))
     end,
   }
+end
+
+-- nvim-lint runs on save and on leaving insert mode; this adds edits made in normal mode.
+function M.lint_on_change(buf)
+  local timer
+  vim.api.nvim_create_autocmd("TextChanged", {
+    group = vim.api.nvim_create_augroup("tla_lint_" .. buf, { clear = true }),
+    buffer = buf,
+    callback = function()
+      if timer then
+        timer:stop()
+      end
+      timer = vim.defer_fn(function()
+        if vim.api.nvim_get_current_buf() == buf and vim.fn.mode() == "n" then
+          require("lint").try_lint("sany")
+        end
+      end, 400)
+    end,
+  })
 end
 
 -- Start a new or empty spec with its module header, like the Toolbox.
@@ -257,8 +290,28 @@ function M.toggle_config()
     },
     on_close = function()
       save(cfg)
+      -- The float's keys stay on the buffer, which may be opened in a normal window later.
+      pcall(vim.keymap.del, "n", "q", { buffer = buf })
+      M.model_keys(buf)
     end,
   })
+end
+
+-- Keys for a model opened as a normal file.
+function M.model_keys(buf)
+  local function map(lhs, rhs, desc)
+    vim.keymap.set("n", "<localleader>" .. lhs, rhs, { buffer = buf, desc = desc })
+  end
+  local tlc = require("config.tlc")
+  map("c", M.check, "TLA+ Model Check (TLC)")
+  map("m", function()
+    vim.cmd.edit(vim.fn.fnameescape((paths())))
+  end, "TLA+ Go to Spec")
+  map("o", tlc.toggle, "TLA+ Toggle TLC Result")
+  map("x", tlc.stop, "TLA+ Stop TLC")
+  map("d", M.toggle_deadlock, "TLA+ Toggle Deadlock Check")
+  map("i", M.invariants, "TLA+ Invariants and Properties")
+  map("e", M.evaluate, "TLA+ Evaluate Expression")
 end
 
 -- Write a default model if there is none; false when it needs the user to fill in constants.
