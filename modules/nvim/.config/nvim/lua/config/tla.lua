@@ -169,17 +169,23 @@ function M.new_spec()
       return
     end
     local title = (" MODULE %s "):format(vim.fn.fnamemodify(name, ":t:r"))
-    local dashes = math.max(77 - #title, 8)
+    local dashes = math.max(80 - #title, 8)
     local left = math.floor(dashes / 2)
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, {
       ("-"):rep(left) .. title .. ("-"):rep(dashes - left),
       "",
-      ("="):rep(77),
+      ("="):rep(80),
     })
     for _, win in ipairs(vim.fn.win_findbuf(buf)) do
       vim.api.nvim_win_set_cursor(win, { 2, 0 })
     end
   end)
+end
+
+function M.pdf()
+  if ready() then
+    require("config.tla_format").pdf(java)
+  end
 end
 
 -- Translate a copy, so pcal leaves no .old file and the result is one undo step.

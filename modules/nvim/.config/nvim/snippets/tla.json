@@ -46,9 +46,9 @@
     "prefix": "action",
     "body": [
       "${1:Action} ==",
-      "  /\\\\ ${2:guard}",
-      "  /\\\\ ${3:x}' = ${4:x}",
-      "  /\\\\ UNCHANGED ${5:<<y>>}$0"
+      "\t/\\\\ ${2:guard}",
+      "\t/\\\\ ${3:x}' = ${4:x}",
+      "\t/\\\\ UNCHANGED ${5:<<y>>}$0"
     ],
     "description": "Action with a guard"
   },
@@ -92,8 +92,8 @@
     "prefix": "case",
     "body": [
       "CASE ${1:p} -> ${2:a}",
-      "  [] ${3:q} -> ${4:b}",
-      "  [] OTHER -> ${5:c}$0"
+      "\t[] ${3:q} -> ${4:b}",
+      "\t[] OTHER -> ${5:c}$0"
     ],
     "description": "Case expression"
   },

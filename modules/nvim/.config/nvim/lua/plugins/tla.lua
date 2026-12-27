@@ -15,6 +15,22 @@ return {
     },
   },
   {
+    "stevearc/conform.nvim",
+    opts = {
+      formatters_by_ft = { tla = { "tlafmt" } },
+      formatters = {
+        tlafmt = {
+          format = function(...)
+            return require("config.tla_format").format(...)
+          end,
+          condition = function()
+            return require("config.tla_format").available()
+          end,
+        },
+      },
+    },
+  },
+  {
     "saghen/blink.cmp",
     opts = {
       sources = {
