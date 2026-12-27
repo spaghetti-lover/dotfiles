@@ -20,13 +20,23 @@ local STATE, STUTTERING, BACK_TO_STATE = 2217, 2218, 2122
 ---@field model? tla.Model set when TLC runs a generated module
 ---@field actions {name: string, distinct: string, generated: string, loc: table}[] coverage
 ---@field raw string[] every output line
+---@field messages tlc.Message[] the same output, taken apart
+---@field view? "table"|"list" how the panel shows the error trace
+---@field collapsed table<integer, boolean> error trace states shown without their variables
 ---@field errors {code?: integer, text: string, loc?: table}[]
 ---@field states table[]
 ---@field output string[] what the spec prints
+
+---@class tlc.Message
+---@field code? integer nil for what is printed outside a message
+---@field class? integer 1 is an error, 3 a warning
+---@field lines string[]
 local run ---@type tlc.Run?
 local buf ---@type integer?
 local win ---@type snacks.win?
 local locations = {} ---@type table<integer, table> panel line to spec range
+local state_lines = {} ---@type table<integer, integer> panel line to error trace state
+local trace_view ---@type "table"|"list"|nil the chosen view of the error trace; nil for a table where it fits
 
 local function location(text)
   local l1, c1, l2, c2, module = text:match("line (%d+), col (%d+) to line (%d+), col (%d+) of module ([%w_]+)")
@@ -103,6 +113,12 @@ end
 
 local function on_line(r, line)
   table.insert(r.raw, line)
+  -- The message of a Java exception can start in the middle of a line.
+  local before, marker = line:match("^(.-)%s*(@!@!@STARTMSG .*)$")
+  if before and before:find("[^%s:]") and r.message then
+    table.insert(r.message.lines, before)
+  end
+  line = marker or line
   local code, class = line:match("^@!@!@STARTMSG (%d+):(%d+)")
   if code then
     r.message = { code = tonumber(code), class = tonumber(class), lines = {}, parent = r.message }
@@ -113,29 +129,228 @@ local function on_line(r, line)
       -- The cause of an evaluation error comes nested in the error itself.
       vim.list_extend(message.parent.lines, message.lines)
     else
+      table.insert(r.messages, { code = message.code, class = message.class, lines = message.lines })
       on_message(r, message.code, message.class, message.lines)
     end
   elseif r.message then
     table.insert(r.message.lines, line)
-  elseif r.started and line ~= "" then
-    table.insert(r.output, line)
+  elseif line ~= "" then
+    table.insert(r.messages, { lines = { line } })
+    if r.started then
+      table.insert(r.output, line)
+    end
   end
+end
+
+-- Lines made of highlighted pieces.
+---@class tlc.Page
+---@field lines string[]
+---@field marks {row: integer, from: integer, to: integer, hl: string}[]
+---@field locs table<integer, table>
+local Page = {}
+Page.__index = Page
+
+local function new_page()
+  return setmetatable({ lines = {}, marks = {}, locs = {} }, Page)
+end
+
+---@param pieces {[1]: string, [2]?: string}[] text and highlight
+function Page:row(pieces, loc)
+  local text = ""
+  for _, piece in ipairs(pieces) do
+    if piece[2] then
+      local mark = { row = #self.lines, from = #text, to = #text + #piece[1], hl = piece[2] }
+      table.insert(self.marks, mark)
+    end
+    text = text .. piece[1]
+  end
+  table.insert(self.lines, text)
+  self.locs[#self.lines] = loc
+end
+
+function Page:add(text, hl, loc)
+  for _, line in ipairs(vim.split(text, "\n")) do
+    self:row({ { line, hl } }, loc)
+  end
+end
+
+function Page:title(text, hint)
+  if #self.lines > 0 then
+    self:row({ { "" } })
+  end
+  self:row({ { text, "Title" }, { hint and "  " .. hint or "", "Comment" } })
+end
+
+function Page:show(target)
+  vim.bo[target].modifiable = true
+  vim.api.nvim_buf_set_lines(target, 0, -1, false, self.lines)
+  vim.bo[target].modifiable = false
+  vim.api.nvim_buf_clear_namespace(target, ns, 0, -1)
+  for _, mark in ipairs(self.marks) do
+    vim.api.nvim_buf_set_extmark(target, ns, mark.row, mark.from, {
+      end_col = mark.to,
+      hl_group = mark.hl,
+    })
+  end
+end
+
+function Page:append(other)
+  local offset = #self.lines
+  vim.list_extend(self.lines, other.lines)
+  for _, mark in ipairs(other.marks) do
+    table.insert(self.marks, vim.tbl_extend("force", mark, { row = mark.row + offset }))
+  end
+  for line, loc in pairs(other.locs) do
+    self.locs[line + offset] = loc
+  end
+end
+
+local function pad(text, width)
+  return text .. (" "):rep(width - vim.fn.strdisplaywidth(text))
+end
+
+local function shorten(text, width)
+  if vim.fn.strdisplaywidth(text) <= width then
+    return text
+  end
+  return vim.fn.strcharpart(text, 0, width - 1) .. "…"
+end
+
+local function widest(texts)
+  local width = 0
+  for _, text in ipairs(texts) do
+    width = math.max(width, vim.fn.strdisplaywidth(text))
+  end
+  return width
+end
+
+local function state_values(state)
+  local values = {}
+  for _, var in ipairs(state and state.vars or {}) do
+    values[var.name] = table.concat(var.value, "\n")
+  end
+  return values
+end
+
+-- One state after another, each with its variables, like the Toolbox.
+---@param at table<integer, integer> filled with the state of each line
+local function trace_list(r, page, at)
+  local names = {}
+  for _, state in ipairs(r.states) do
+    for _, var in ipairs(state.vars) do
+      table.insert(names, var.name)
+    end
+  end
+  local width = widest(names)
+  for i, state in ipairs(r.states) do
+    local first = #page.lines + 1
+    local collapsed = r.collapsed[i]
+    local arrow = #state.vars == 0 and "  " or collapsed and "▸ " or "▾ "
+    page:row({
+      { arrow, "Comment" },
+      { ("%-3s "):format(state.number or ""), "Number" },
+      { state.title, "Function" },
+      { state.loc and ("  line %d"):format(state.loc.l1) or "", "Comment" },
+    }, state.loc)
+    local before = state_values(r.states[i - 1])
+    for _, var in ipairs(collapsed and {} or state.vars) do
+      local value = table.concat(var.value, "\n")
+      local old = before[var.name]
+      local changed = old ~= nil and old ~= value
+      for j, line in ipairs(var.value) do
+        local pieces = {
+          { "      " },
+          { pad(j == 1 and var.name or "", width), "Identifier" },
+          { "  " },
+          { line, changed and "DiffText" or nil },
+        }
+        if changed and j == 1 and #var.value == 1 and not old:find("\n") then
+          table.insert(pieces, { "  was " .. shorten(old, 40), "Comment" })
+        end
+        page:row(pieces, state.loc)
+      end
+    end
+    for line = first, #page.lines do
+      at[line] = i
+    end
+  end
+end
+
+local CELL = 30 -- longer values are cut in the table; the list shows them whole
+
+-- One line for each state and a column for each variable.
+---@param at table<integer, integer> filled with the state of each line
+local function trace_table(r, page, at)
+  local names, titles, columns = {}, { "Action" }, {}
+  local function cell(value)
+    return shorten((value:gsub("%s*\n%s*", " ")), CELL)
+  end
+  for _, state in ipairs(r.states) do
+    table.insert(titles, state.title)
+    for name, value in pairs(state_values(state)) do
+      columns[name] = columns[name] or { name }
+      table.insert(columns[name], cell(value))
+    end
+    for _, var in ipairs(state.vars) do
+      if not vim.list_contains(names, var.name) then
+        table.insert(names, var.name)
+      end
+    end
+  end
+  local title_width = widest(titles)
+  local head = { { ("   #  %s  Line "):format(pad("Action", title_width)), "Comment" } }
+  local rule = ("─"):rep(title_width + 13)
+  for _, name in ipairs(names) do
+    columns[name] = widest(columns[name])
+    vim.list_extend(head, { { "│", "Comment" }, { " " .. pad(name, columns[name]) .. " ", "Identifier" } })
+    rule = rule .. "┼" .. ("─"):rep(columns[name] + 2)
+  end
+  page:row(head)
+  page:row({ { rule, "Comment" } })
+  for i, state in ipairs(r.states) do
+    local before, values = state_values(r.states[i - 1]), state_values(state)
+    local pieces = {
+      { ("%4s  "):format(state.number or ""), "Number" },
+      { pad(state.title, title_width), "Function" },
+      { ("  %4s "):format(state.loc and state.loc.l1 or ""), "Comment" },
+    }
+    for _, name in ipairs(names) do
+      local value = values[name]
+      local changed = value and before[name] and before[name] ~= value
+      table.insert(pieces, { "│", "Comment" })
+      table.insert(pieces, { " " .. pad(cell(value or ""), columns[name]) .. " ", changed and "DiffText" or nil })
+    end
+    page:row(pieces, state.loc)
+    at[#page.lines] = i
+  end
+end
+
+-- The error trace in the chosen view, or as a table unless that is wider than the window.
+---@return "table"|"list"
+local function add_trace(r, page, width, at)
+  local grid, grid_at = new_page(), {}
+  trace_table(r, grid, grid_at)
+  local view = trace_view or (widest(grid.lines) <= width and "table" or "list")
+  page:title("Error trace", view == "table" and "t list" or "t table · <Tab> fold")
+  if view == "table" then
+    for line, state in pairs(grid_at) do
+      at[line + #page.lines] = state
+    end
+    page:append(grid)
+  else
+    trace_list(r, page, at)
+  end
+  return view
 end
 
 local function render(r)
   if not (buf and vim.api.nvim_buf_is_valid(buf)) then
     return
   end
-  local lines, marks = {}, {}
-  locations = {}
-  local function add(text, hl, loc)
-    for _, line in ipairs(vim.split(text, "\n")) do
-      table.insert(lines, line)
-      if hl then
-        table.insert(marks, { #lines - 1, 0, #line, hl })
-      end
-      locations[#lines] = loc
-    end
+  local page = new_page()
+  locations, state_lines = page.locs, {}
+  local function add(...)
+    page:add(...)
   end
 
   if r.running then
@@ -171,30 +386,12 @@ local function render(r)
   end
 
   if #r.states > 0 then
-    add("")
-    add("Error trace", "Title")
-  end
-  local previous
-  for _, state in ipairs(r.states) do
-    local where = state.loc and ("  line %d"):format(state.loc.l1) or ""
-    add(("%s  %s%s"):format(state.number or "", state.title, where), "Function", state.loc)
-    local values, width = {}, 0
-    for _, var in ipairs(state.vars) do
-      width = math.max(width, #var.name)
-    end
-    for _, var in ipairs(state.vars) do
-      local value = table.concat(var.value, "\n")
-      values[var.name] = value
-      local indent = "\n" .. (" "):rep(width + 7)
-      local text = ("    %s = %s"):format(var.name .. (" "):rep(width - #var.name), (value:gsub("\n", indent)))
-      add(text, previous and previous[var.name] ~= value and "DiffText" or nil, state.loc)
-    end
-    previous = values
+    local panel = vim.fn.bufwinid(buf)
+    r.view = add_trace(r, page, panel ~= -1 and vim.api.nvim_win_get_width(panel) or vim.o.columns, state_lines)
   end
 
   if #r.actions > 0 then
-    add("")
-    add("Actions", "Title")
+    page:title("Actions")
     local width = 0
     for _, action in ipairs(r.actions) do
       width = math.max(width, #action.name)
@@ -211,18 +408,11 @@ local function render(r)
   end
 
   if #r.output > 0 then
-    add("")
-    add("Output", "Title")
+    page:title("Output")
     add(table.concat(r.output, "\n"))
   end
 
-  vim.bo[buf].modifiable = true
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-  vim.bo[buf].modifiable = false
-  vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-  for _, mark in ipairs(marks) do
-    vim.api.nvim_buf_set_extmark(buf, ns, mark[1], mark[2], { end_col = mark[3], hl_group = mark[4] })
-  end
+  page:show(buf)
 end
 
 local function clear_action()
@@ -231,11 +421,10 @@ local function clear_action()
   end
 end
 
--- Show the action behind the panel's current line in the spec; `enter` also goes there.
-local function show_action(enter)
+-- Show a place in the spec; `enter` also goes there.
+local function show_location(loc, enter)
   clear_action()
-  local loc = run and locations[vim.api.nvim_win_get_cursor(0)[1]]
-  if not loc then
+  if not run or not loc then
     return
   end
   local path = loc.path or vim.fs.joinpath(vim.fs.dirname(run.spec), loc.module .. ".tla")
@@ -259,18 +448,248 @@ local function show_action(enter)
   end
 end
 
-local function show_log()
-  if run then
-    Snacks.win({
-      text = run.raw,
-      position = "float",
-      border = "rounded",
-      title = " TLC log ",
-      width = 0.8,
-      height = 0.8,
-      keys = { q = "close" },
-    })
+-- The action behind the panel's current line.
+local function show_action(enter)
+  show_location(locations[vim.api.nvim_win_get_cursor(0)[1]], enter)
+end
+
+local function panel_cursor(line)
+  vim.api.nvim_win_set_cursor(0, { line, 0 })
+  show_action(false)
+end
+
+local function state_start(state)
+  for line = 1, vim.api.nvim_buf_line_count(0) do
+    if state_lines[line] == state then
+      return line
+    end
   end
+end
+
+local function next_state(step)
+  local line = vim.api.nvim_win_get_cursor(0)[1]
+  local state = state_lines[line]
+  local target
+  if state then
+    target = state_start(state + step)
+  elseif step > 0 then
+    target = state_start(1)
+  end
+  if target then
+    panel_cursor(target)
+  end
+end
+
+local function toggle_state()
+  local state = state_lines[vim.api.nvim_win_get_cursor(0)[1]]
+  if run and state and run.view == "list" then
+    run.collapsed[state] = not run.collapsed[state]
+    render(run)
+    panel_cursor(state_start(state))
+  end
+end
+
+-- Fold every state, or unfold them all if they are.
+local function toggle_all_states()
+  if not run or #run.states == 0 or run.view ~= "list" then
+    return
+  end
+  local state = state_lines[vim.api.nvim_win_get_cursor(0)[1]] or 1
+  local fold = false
+  for i in ipairs(run.states) do
+    fold = fold or not run.collapsed[i]
+  end
+  for i in ipairs(run.states) do
+    run.collapsed[i] = fold
+  end
+  render(run)
+  panel_cursor(state_start(state))
+end
+
+local function toggle_trace_view()
+  trace_view = run.view == "table" and "list" or "table"
+  render(run)
+end
+
+local function switch_trace_view()
+  if run and #run.states > 0 then
+    local state = state_lines[vim.api.nvim_win_get_cursor(0)[1]] or 1
+    toggle_trace_view()
+    panel_cursor(state_start(state))
+  end
+end
+
+-- TLC's message codes, by the part of the log they belong to.
+local LOG_SECTIONS = {}
+for section, codes in pairs({
+  Setup = { 2262, 2401, 2187 },
+  Parsing = { 2220, 2219 },
+  Search = { 2185, 2189, 2190 },
+  Result = { SUCCESS },
+  Coverage = { COVERAGE, INIT_COVERAGE, ACTION_COVERAGE, 2774, 2221, 2202 },
+  Statistics = { PROGRESS, STATS, DEPTH, 2268, FINISHED },
+  ["Error trace"] = { STATE, STUTTERING, BACK_TO_STATE, 2121, 2264 },
+}) do
+  for _, code in ipairs(codes) do
+    LOG_SECTIONS[code] = section
+  end
+end
+-- Only said to mark the start or the end of something the sections already show.
+local LOG_SKIPPED = { [2220] = true, [2219] = true, [COVERAGE] = true, [2202] = true, [2121] = true, [2264] = true }
+
+-- What to read first.
+local LOG_ORDER = { "Result", "Error trace", "Output", "Coverage", "Statistics", "Search", "Parsing", "Setup" }
+
+-- What TLC said, without its markers and grouped under titles.
+local function log_page(r, width)
+  local sections, page = {}, nil ---@type table<string, tlc.Page>, tlc.Page
+  local parsed = {}
+  local function enter(name)
+    if name or not page then
+      name = name or "Setup"
+      sections[name] = sections[name] or new_page()
+      page = sections[name]
+    end
+  end
+  local function flush_parsed()
+    if #parsed > 0 then
+      enter("Parsing")
+      page:add("  Read " .. table.concat(parsed, ", "))
+      parsed = {}
+    end
+  end
+  local started = false
+  for _, message in ipairs(r.messages) do
+    local text = table.concat(message.lines, "\n"):gsub("%s+$", "")
+    text = r.model and r.model:restore(text) or text
+    local module = not message.code and text:match("^Parsing file .-([^/]+)%.tla")
+    started = started or message.code == STARTING
+    if module then
+      table.insert(parsed, module)
+    elseif not message.code and text:match("^Semantic processing of module") then
+      -- Repeats the list of parsed modules.
+    else
+      flush_parsed()
+      local is_error = message.class == 1 and not TRACE_HEADERS[message.code]
+      enter(
+        is_error and "Result"
+          or LOG_SECTIONS[message.code]
+          or (not message.code and (started and "Output" or "Parsing"))
+          or nil
+      )
+      local loc = location(message.lines[1] or "")
+      if text == "" or LOG_SKIPPED[message.code] or LOG_SECTIONS[message.code] == "Error trace" then
+        -- Nothing to show.
+      elseif loc and LOG_SECTIONS[message.code] == "Coverage" then
+        local name, distinct, generated = text:match("^<(.-) line .*>: ([%d,]+):([%d,]+)")
+        name = name or text:match("^<(.-) line ")
+        if name then
+          page:row({
+            { "  " .. name, "Function" },
+            { ("  line %d"):format(loc.l1), "Comment" },
+            { generated and ("  %s states · %s new"):format(generated, distinct) or "" },
+          }, loc)
+        else
+          local indent, count = text:match("^([%s|]*)line .*: ([%d,]+)")
+          local lines = loc.l1 == loc.l2 and ("line %d"):format(loc.l1) or ("lines %d-%d"):format(loc.l1, loc.l2)
+          page:row({
+            { "  " .. (indent or "  "):gsub("|", "  ") .. lines, "Comment" },
+            { count and "  ran " .. count .. "×" or "" },
+          }, loc)
+        end
+      else
+        local parse_error = r.parse_failed and not message.code and not started
+        local hl = (is_error or parse_error) and "DiagnosticError"
+          or message.class == 3 and "DiagnosticWarn"
+          or message.code == SUCCESS and "DiagnosticOk"
+          or nil
+        page:add("  " .. text:gsub("\n%s*", "\n    "), hl, error_location(r, text))
+      end
+    end
+  end
+  flush_parsed()
+
+  local out = new_page()
+  local order = vim.deepcopy(LOG_ORDER)
+  if r.parse_failed then
+    table.insert(order, 1, "Parsing") -- the errors are there
+  end
+  for _, name in ipairs(order) do
+    if name == "Error trace" and #r.states > 0 then
+      add_trace(r, out, width, {})
+    elseif sections[name] and #sections[name].lines > 0 then
+      out:title(name)
+      out:append(sections[name])
+      sections[name] = nil
+    end
+  end
+  return out
+end
+
+local function show_log()
+  if not run then
+    return
+  end
+  local r, raw = run, false
+  local width = math.floor(vim.o.columns * 0.8)
+  local page = log_page(r, width)
+  local function fill(log)
+    local shown = page
+    if raw then
+      shown = new_page()
+      shown:add(table.concat(r.raw, "\n"))
+    end
+    shown:show(log.buf)
+    log:set_title(raw and " TLC log (raw) " or " TLC log ")
+  end
+  local function jump(step)
+    local at = vim.api.nvim_win_get_cursor(0)[1] + step
+    while not raw and page.lines[at] do
+      -- Titles are the only lines without an indent.
+      if page.lines[at]:match("^%a") then
+        return vim.api.nvim_win_set_cursor(0, { at, 0 })
+      end
+      at = at + step
+    end
+  end
+  local log = Snacks.win({
+    position = "float",
+    border = "rounded",
+    title = " TLC log ",
+    footer = " <cr> go to spec · ]] next section · R raw · q close ",
+    footer_pos = "right",
+    width = 0.8,
+    height = 0.8,
+    wo = { wrap = true, linebreak = true, breakindent = true, cursorline = true },
+    keys = {
+      q = "close",
+      R = function(self)
+        raw = not raw
+        fill(self)
+      end,
+      t = function(self)
+        if not raw and #r.states > 0 then
+          toggle_trace_view()
+          page = log_page(r, width)
+          fill(self)
+        end
+      end,
+      ["]]"] = function()
+        jump(1)
+      end,
+      ["[["] = function()
+        jump(-1)
+      end,
+      ["<cr>"] = function(self)
+        local loc = not raw and page.locs[vim.api.nvim_win_get_cursor(0)[1]]
+        if loc then
+          self:close()
+          show_location(loc, true)
+        end
+      end,
+    },
+  })
+  fill(log)
 end
 
 local function panel_buf()
@@ -295,6 +714,22 @@ local function panel_buf()
       end,
       "Go to Action",
     },
+    ["<tab>"] = { toggle_state, "Fold State" },
+    za = { toggle_state, "Fold State" },
+    ["<s-tab>"] = { toggle_all_states, "Fold All States" },
+    ["]]"] = {
+      function()
+        next_state(1)
+      end,
+      "Next State",
+    },
+    ["[["] = {
+      function()
+        next_state(-1)
+      end,
+      "Previous State",
+    },
+    t = { switch_trace_view, "Trace as Table or List" },
     L = { show_log, "Full Log" },
     q = { M.toggle, "Hide" },
     ["<localleader>c"] = { tla.check, "TLA+ Model Check (TLC)" },
@@ -364,6 +799,8 @@ function M.run(spec, cmd, opts)
     model = opts.model,
     running = true,
     raw = {},
+    messages = {},
+    collapsed = {},
     errors = {},
     states = {},
     actions = {},
