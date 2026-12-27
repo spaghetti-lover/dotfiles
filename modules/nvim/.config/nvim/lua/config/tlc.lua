@@ -8,6 +8,7 @@ local action_ns = vim.api.nvim_create_namespace("tlc_action")
 local STARTING, SUCCESS, PARSE_FAILED = 2185, 2193, 3002
 local GENERAL = 2171 -- without text when SANY crashes
 local PROGRESS, STATS, DEPTH, FINISHED = 2200, 2199, 2194, 2186
+local COVERAGE, INIT_COVERAGE, ACTION_COVERAGE = 2201, 2773, 2772
 local DEADLOCK, TRACE_HEADERS = 2114, { [2121] = true, [2264] = true }
 local STATE, STUTTERING, BACK_TO_STATE = 2217, 2218, 2122
 
@@ -16,6 +17,8 @@ local STATE, STUTTERING, BACK_TO_STATE = 2217, 2218, 2122
 ---@field job? vim.SystemObj
 ---@field running boolean
 ---@field no_deadlock boolean the model turns the deadlock check off
+---@field model? tla.Model set when TLC runs a generated module
+---@field actions {name: string, distinct: string, generated: string, loc: table}[] coverage
 ---@field raw string[] every output line
 ---@field errors {code?: integer, text: string, loc?: table}[]
 ---@field states table[]
@@ -30,6 +33,21 @@ local function location(text)
   if l1 then
     return { l1 = tonumber(l1), c1 = tonumber(c1), l2 = tonumber(l2), c2 = tonumber(c2), module = module }
   end
+end
+
+-- Like location, but errors in the generated module point at the .cfg.
+local function error_location(r, text)
+  local loc = location(text)
+  if not loc then
+    -- A list of nested expressions, where the last one is the culprit.
+    for l1, c1, l2, c2, module in text:gmatch("%d+%. Line (%d+), column (%d+) to line (%d+), column (%d+) in ([%w_]+)") do
+      loc = { l1 = tonumber(l1), c1 = tonumber(c1), l2 = tonumber(l2), c2 = tonumber(c2), module = module }
+    end
+  end
+  if loc and r.model and loc.module == require("config.tla_model").MODULE then
+    return r.model:locate(loc.l1, loc.c1)
+  end
+  return loc
 end
 
 local function parse_state(code, lines)
@@ -66,12 +84,20 @@ local function on_message(r, code, class, lines)
     r.generated = text:match("([%d,]+) states generated") or r.generated
     r.distinct = text:match("([%d,]+) distinct states") or r.distinct
     r.depth = text:match("^Progress%((%d+)%)") or r.depth
+  elseif code == COVERAGE then
+    r.actions = {} -- TLC repeats the whole report every minute
+  elseif code == INIT_COVERAGE or code == ACTION_COVERAGE then
+    local name, distinct, generated = text:match("^<(.-) line %d+, col.*>: ([%d,]+):([%d,]+)")
+    if name then
+      table.insert(r.actions, { name = name, distinct = distinct, generated = generated, loc = location(text) })
+    end
   elseif code == DEPTH then
     r.depth = text:match("(%d+)%.$") or r.depth
   elseif code == FINISHED then
     r.time = text:match("^Finished in (.-) at")
   elseif class == 1 and not TRACE_HEADERS[code] and text ~= "" then
-    table.insert(r.errors, { code = code, text = text })
+    local loc = error_location(r, text)
+    table.insert(r.errors, { code = code, text = r.model and r.model:restore(text) or text, loc = loc })
   end
 end
 
@@ -79,10 +105,16 @@ local function on_line(r, line)
   table.insert(r.raw, line)
   local code, class = line:match("^@!@!@STARTMSG (%d+):(%d+)")
   if code then
-    r.message = { code = tonumber(code), class = tonumber(class), lines = {} }
+    r.message = { code = tonumber(code), class = tonumber(class), lines = {}, parent = r.message }
   elseif line:match("^@!@!@ENDMSG") and r.message then
-    on_message(r, r.message.code, r.message.class, r.message.lines)
-    r.message = nil
+    local message = r.message
+    r.message = message.parent
+    if message.parent then
+      -- The cause of an evaluation error comes nested in the error itself.
+      vim.list_extend(message.parent.lines, message.lines)
+    else
+      on_message(r, message.code, message.class, message.lines)
+    end
   elseif r.message then
     table.insert(r.message.lines, line)
   elseif r.started and line ~= "" then
@@ -116,7 +148,7 @@ local function render(r)
     add("✗ TLC failed", "DiagnosticError")
   end
   for i, err in ipairs(r.errors) do
-    add((i == 1 and "✗ " or "  ") .. err.text:gsub("\n", "\n  "), "DiagnosticError", err.loc or location(err.text))
+    add((i == 1 and "✗ " or "  ") .. err.text:gsub("\n", "\n  "), "DiagnosticError", err.loc)
     if err.code == DEADLOCK then
       add("  Fine if the spec is meant to stop here: \\d turns this check off", "Comment")
     end
@@ -160,6 +192,24 @@ local function render(r)
     previous = values
   end
 
+  if #r.actions > 0 then
+    add("")
+    add("Actions", "Title")
+    local width = 0
+    for _, action in ipairs(r.actions) do
+      width = math.max(width, #action.name)
+    end
+    for _, action in ipairs(r.actions) do
+      local never = r.success and action.generated == "0"
+      local text = ("    %s  %s states · %s new"):format(
+        action.name .. (" "):rep(width - #action.name),
+        action.generated,
+        action.distinct
+      )
+      add(text .. (never and "  never happens" or ""), never and "DiagnosticWarn" or nil, action.loc)
+    end
+  end
+
   if #r.output > 0 then
     add("")
     add("Output", "Title")
@@ -188,7 +238,7 @@ local function show_action(enter)
   if not loc then
     return
   end
-  local path = vim.fs.joinpath(vim.fs.dirname(run.spec), loc.module .. ".tla")
+  local path = loc.path or vim.fs.joinpath(vim.fs.dirname(run.spec), loc.module .. ".tla")
   local target = vim.fn.bufnr(path)
   local target_win = target ~= -1 and vim.fn.bufwinid(target) or -1
   if target_win == -1 then
@@ -249,6 +299,8 @@ local function panel_buf()
     q = { M.toggle, "Hide" },
     ["<localleader>c"] = { tla.check, "TLA+ Model Check (TLC)" },
     ["<localleader>d"] = { tla.toggle_deadlock, "TLA+ Toggle Deadlock Check" },
+    ["<localleader>i"] = { tla.invariants, "TLA+ Invariants and Properties" },
+    ["<localleader>e"] = { tla.evaluate, "TLA+ Evaluate Expression" },
     ["<localleader>m"] = { tla.toggle_config, "TLA+ Toggle Model (.cfg)" },
     ["<localleader>o"] = { M.toggle, "TLA+ Toggle TLC Result" },
     ["<localleader>x"] = { M.stop, "TLA+ Stop TLC" },
@@ -301,11 +353,22 @@ function M.stop()
   end
 end
 
-function M.run(spec, cmd, parse_sany, states, no_deadlock)
+---@param opts {parse_sany: function, dir: string, cwd: string, no_deadlock: boolean, model?: tla.Model}
+function M.run(spec, cmd, opts)
   if run and run.running then
     run.job:kill("sigterm")
   end
-  local r = { spec = spec, no_deadlock = no_deadlock, running = true, raw = {}, errors = {}, states = {}, output = {} }
+  local r = {
+    spec = spec,
+    no_deadlock = opts.no_deadlock,
+    model = opts.model,
+    running = true,
+    raw = {},
+    errors = {},
+    states = {},
+    actions = {},
+    output = {},
+  }
   run = r
   panel_buf()
   render(r)
@@ -342,9 +405,9 @@ function M.run(spec, cmd, parse_sany, states, no_deadlock)
 
   r.job = vim.system(
     cmd,
-    { text = true, cwd = vim.fs.dirname(spec), stdout = reader(), stderr = reader() },
+    { text = true, cwd = opts.cwd, stdout = reader(), stderr = reader() },
     vim.schedule_wrap(function()
-      vim.fn.delete(states, "rf")
+      vim.fn.delete(opts.dir, "rf")
       if run ~= r then
         return
       end
@@ -354,17 +417,25 @@ function M.run(spec, cmd, parse_sany, states, no_deadlock)
       local diagnostics = {}
       if r.parse_failed then
         r.errors = {}
-        for _, item in ipairs(parse_sany(table.concat(r.raw, "\n"), module)) do
+        local generated = require("config.tla_model").MODULE
+        for _, item in ipairs(opts.parse_sany(table.concat(r.raw, "\n"), module)) do
           if item.severity == vim.diagnostic.severity.ERROR then
             local l1, c1 = item.lnum + 1, item.col + 1
             local loc =
               { l1 = l1, c1 = c1, l2 = (item.end_lnum or item.lnum) + 1, c2 = item.end_col or c1, module = module }
-            table.insert(r.errors, { text = ("line %d: %s"):format(l1, item.message), loc = loc })
+            local text = ("line %d: %s"):format(l1, item.message)
+            local line, col, message = item.message:match("^in module " .. generated .. ", line (%d+), col (%d+): (.*)")
+            local cfg_loc = line and r.model and r.model:locate(tonumber(line), tonumber(col))
+            if cfg_loc then
+              loc = cfg_loc
+              text = ("%s line %d: %s"):format(vim.fs.basename(loc.path), loc.l1, r.model:restore(message))
+            end
+            table.insert(r.errors, { text = text, loc = loc })
           end
         end
       end
       for _, err in ipairs(r.errors) do
-        local loc = location(err.text)
+        local loc = err.loc
         if loc and loc.module == module then
           table.insert(diagnostics, {
             lnum = loc.l1 - 1,

@@ -1,6 +1,8 @@
 -- TLA+ through tla2tools.jar, which modules/tla/install.sh downloads.
 local M = {}
 
+local model = require("config.tla_model")
+
 local jar = vim.fn.expand("~/.local/share/tla/tla2tools.jar")
 local pcal_ns = vim.api.nvim_create_namespace("pcal")
 
@@ -45,10 +47,10 @@ function M.parse_sany(output, module)
   local lines = vim.split(output, "\n")
   local file, severity = module, vim.diagnostic.severity.ERROR
 
-  local function add(where, message, ...)
-    local item = diagnostic(message, ...)
+  local function add(where, message, lnum, col, ...)
+    local item = diagnostic(message, lnum, col, ...)
     if where ~= module then
-      item = diagnostic(("in module %s, line %s: %s"):format(where, (...), message), 1, 1)
+      item = diagnostic(("in module %s, line %s, col %s: %s"):format(where, lnum, col, message), 1, 1)
     end
     item.severity = severity
     -- SANY repeats an imported module's errors.
@@ -245,9 +247,14 @@ function M.toggle_config()
     height = 0.4,
     border = "rounded",
     title = (" %s "):format(vim.fs.basename(cfg)),
-    footer = " q save and close · \\c check ",
+    footer = " q save and close · \\c check · \\i invariants ",
     footer_pos = "right",
-    keys = { q = "close", ["<localleader>m"] = "close", ["<localleader>c"] = M.check },
+    keys = {
+      q = "close",
+      ["<localleader>m"] = "close",
+      ["<localleader>c"] = M.check,
+      ["<localleader>i"] = M.invariants,
+    },
     on_close = function()
       save(cfg)
     end,
@@ -267,6 +274,16 @@ local function ensure_config(spec, cfg)
   end
   vim.fn.writefile(lines, cfg)
   return true
+end
+
+local function write_config(cfg, lines)
+  vim.fn.writefile(lines, cfg)
+  local buf = vim.fn.bufnr(cfg)
+  if buf ~= -1 and vim.api.nvim_buf_is_loaded(buf) then
+    vim.api.nvim_buf_call(buf, function()
+      vim.cmd("silent edit!")
+    end)
+  end
 end
 
 local function checks_deadlock(line)
@@ -290,14 +307,152 @@ function M.toggle_deadlock()
     end
   end
   lines[at] = "CHECK_DEADLOCK " .. value
-  vim.fn.writefile(lines, cfg)
-  local buf = vim.fn.bufnr(cfg)
-  if buf ~= -1 and vim.api.nvim_buf_is_loaded(buf) then
-    vim.api.nvim_buf_call(buf, function()
-      vim.cmd("silent edit!")
-    end)
-  end
+  write_config(cfg, lines)
   M.check()
+end
+
+-- The Toolbox's Invariants and Properties lists: switch one on or off, or add an expression, and check again.
+function M.invariants()
+  local spec, cfg = paths()
+  save(spec)
+  save(cfg)
+  if not ensure_config(spec, cfg) then
+    return
+  end
+  local lines = vim.fn.readfile(cfg)
+  local items, listed = {}, {}
+  for _, entry in ipairs(model.formulas(lines)) do
+    listed[entry.body] = true
+    table.insert(items, {
+      text = ("[%s] %s %s"):format(entry.disabled and " " or "x", entry.section:lower(), entry.body),
+      run = function()
+        model.toggle(lines, entry)
+        write_config(cfg, lines)
+        M.check()
+      end,
+    })
+  end
+  local function add(section, expr)
+    table.insert(lines, section .. " " .. expr)
+    write_config(cfg, lines)
+    M.check()
+  end
+  -- Definitions that look like invariants but are not in the model yet.
+  for _, line in ipairs(vim.fn.readfile(spec)) do
+    local name = line:match("^%s*([%w_]+)%s*==")
+    if name and not listed[name] and (name == "TypeOK" or name:find("Inv")) then
+      listed[name] = true
+      table.insert(items, {
+        text = "[ ] invariant " .. name,
+        run = function()
+          add("INVARIANT", name)
+        end,
+      })
+    end
+  end
+  for _, section in ipairs({ "INVARIANT", "PROPERTY" }) do
+    table.insert(items, {
+      text = ("+ new %s…"):format(section:lower()),
+      run = function()
+        vim.ui.input(
+          { prompt = section == "INVARIANT" and "Invariant, e.g. big /= 4" or "Property, e.g. <>(big = 4)" },
+          function(expr)
+            if expr and vim.trim(expr) ~= "" then
+              add(section, vim.trim(expr))
+            end
+          end
+        )
+      end,
+    })
+  end
+  vim.ui.select(items, {
+    prompt = "Invariants and properties",
+    format_item = function(item)
+      return item.text
+    end,
+  }, function(item)
+    if item then
+      item.run()
+    end
+  end)
+end
+
+-- The Toolbox's "Evaluate Constant Expression", with the model's constants.
+local function evaluate(expr)
+  if not ready() then
+    return
+  end
+  local spec, cfg = paths()
+  save(spec)
+  save(cfg)
+  local built = model.build(spec, cfg, vim.uv.fs_stat(cfg) and vim.fn.readfile(cfg) or {}, expr)
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir, "p")
+  local cmd = java(
+    "-DTLA-Library=" .. vim.fs.dirname(spec),
+    "tlc2.TLC",
+    "-tool",
+    "-metadir",
+    dir,
+    "-config",
+    built:write(dir),
+    model.MODULE .. ".tla"
+  )
+  vim.system(
+    cmd,
+    { text = true, cwd = dir, timeout = 30000 },
+    vim.schedule_wrap(function(result)
+      vim.fn.delete(dir, "rf")
+      local value = result.stdout:match('\n"nvim%-eval"\n(.-)\n@!@!@')
+      if value and not value:find("^@!@!@") then
+        vim.notify(value, vim.log.levels.INFO, { title = vim.trim(table.concat(expr, "\n")) })
+        return
+      end
+      local errors = {}
+      local parse_failed = result.stdout:find("STARTMSG 3002", 1, true) or not result.stdout:find("STARTMSG %d+:1")
+      local found = parse_failed and M.parse_sany(result.stdout, vim.fn.fnamemodify(spec, ":t:r")) or {}
+      for _, item in ipairs(found) do
+        if item.severity == vim.diagnostic.severity.ERROR then
+          table.insert(errors, (item.message:gsub("^in module " .. model.MODULE .. ", line %d+, col %d+: ", "")))
+        end
+      end
+      if #errors == 0 then
+        -- Error messages nest, so drop the markers and keep the text from the first error on.
+        local failed = false
+        for _, line in ipairs(vim.split(result.stdout, "\n")) do
+          failed = failed or line:match("^@!@!@STARTMSG %d+:1") ~= nil
+          local noise = line:match("^@!@!@") or line:match("^Evaluating assumption") or line:match("^Finished in")
+          if failed and not noise and not line:find("of module " .. model.MODULE, 1, true) and line ~= "" then
+            table.insert(errors, line)
+          end
+        end
+      end
+      local message = #errors > 0 and table.concat(errors, "\n")
+        or result.code == 124 and "No result after 30 seconds"
+        or result.stdout .. result.stderr
+      vim.notify(built:restore(message), vim.log.levels.ERROR, { title = "TLA+ Evaluate" })
+    end)
+  )
+end
+
+function M.evaluate()
+  vim.ui.input({ prompt = "Evaluate, e.g. {x \\in 1..5 : x > 2}" }, function(expr)
+    if expr and vim.trim(expr) ~= "" then
+      evaluate({ "  " .. expr })
+    end
+  end)
+end
+
+function M.evaluate_selection()
+  local from, to, mode = vim.fn.getpos("v"), vim.fn.getpos("."), vim.fn.mode()
+  local lines = vim.fn.getregion(from, to, { type = mode })
+  if mode == "v" then
+    -- Keep the first line's column: TLA+ aligns /\ and \/ lists by it.
+    local first = (from[2] < to[2] or (from[2] == to[2] and from[3] <= to[3])) and from or to
+    lines[1] = (" "):rep(first[3] - 1) .. lines[1]
+  end
+  vim.api.nvim_feedkeys(vim.keycode("<esc>"), "nx", false)
+  evaluate(lines)
 end
 
 function M.check()
@@ -316,15 +471,37 @@ function M.check()
   -- Keep TLC's states out of the project; TLC refuses to share a directory between runs in the same second.
   local states = vim.fn.tempname()
   vim.fn.mkdir(states, "p")
-  require("config.tlc").run(
-    spec,
-    java("tlc2.TLC", "-tool", "-workers", "auto", "-metadir", states, "-config", cfg, spec),
-    M.parse_sany,
-    states,
-    vim.iter(vim.fn.readfile(cfg)):any(function(line)
+  local lines = vim.fn.readfile(cfg)
+  local built = model.build(spec, cfg, lines)
+  local opts = {
+    parse_sany = M.parse_sany,
+    dir = states,
+    cwd = vim.fs.dirname(spec),
+    no_deadlock = vim.iter(lines):any(function(line)
       return checks_deadlock(line) == "FALSE"
-    end)
+    end),
+  }
+  local target, config = spec, cfg
+  if built.generated then
+    -- TLC only searches TLA-Library when the main module is in its working directory.
+    opts.model, opts.cwd = built, states
+    target, config = model.MODULE .. ".tla", built:write(states)
+  end
+  local cmd = java(
+    "-DTLA-Library=" .. vim.fs.dirname(spec),
+    "tlc2.TLC",
+    "-tool",
+    "-workers",
+    "auto",
+    "-coverage",
+    "1",
+    "-metadir",
+    states,
+    "-config",
+    config,
+    target
   )
+  require("config.tlc").run(spec, cmd, opts)
 end
 
 return M
