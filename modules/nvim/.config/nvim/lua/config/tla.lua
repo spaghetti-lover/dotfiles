@@ -457,7 +457,7 @@ function M.invariants()
   end
 
   local keys = {
-    ["<Space>"] = "confirm",
+    ["<Space>"] = "toggle",
     ["<localleader>c"] = "check",
     ["<Esc>"] = { "cancel", mode = { "i", "n" } },
     -- Selecting rows or opening them in a split means nothing here.
@@ -467,7 +467,7 @@ function M.invariants()
   }
   Snacks.picker.pick({
     source = "tla_invariants",
-    title = "What to check (space toggle · \\c check · q close)",
+    title = "What to check (space toggle · ⏎ check · q close)",
     focus = "list",
     layout = { preset = "select" },
     finder = find,
@@ -475,7 +475,7 @@ function M.invariants()
       return { { item.text } }
     end,
     actions = {
-      confirm = function(picker, item)
+      toggle = function(picker, item)
         if not item then
           return
         end
@@ -489,6 +489,15 @@ function M.invariants()
         item.apply()
         picker.list:set_target()
         picker:find()
+      end,
+      confirm = function(picker, item)
+        -- After a search, back to the list first: only there can a row be switched.
+        if vim.fn.mode() == "i" then
+          vim.cmd.stopinsert()
+          picker:focus("list")
+        else
+          picker:action(item and item.new and "toggle" or "check")
+        end
       end,
       check = function(picker)
         picker:close()
