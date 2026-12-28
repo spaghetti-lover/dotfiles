@@ -343,6 +343,11 @@ local function add_trace(r, page, width, at)
   return view
 end
 
+-- Whether the model on disk is no longer the one this run checked.
+local function model_changed(r)
+  return not r.running and (not vim.uv.fs_stat(r.cfg) or not vim.deep_equal(vim.fn.readfile(r.cfg), r.cfg_lines))
+end
+
 local function render(r)
   if not (buf and vim.api.nvim_buf_is_valid(buf)) then
     return
@@ -353,6 +358,9 @@ local function render(r)
     page:add(...)
   end
 
+  if model_changed(r) then
+    add("! The model changed after this run: \\c checks again", "DiagnosticWarn")
+  end
   if r.running then
     add("● Running…", "DiagnosticInfo")
   elseif r.stopped then
@@ -365,7 +373,7 @@ local function render(r)
   for i, err in ipairs(r.errors) do
     add((i == 1 and "✗ " or "  ") .. err.text:gsub("\n", "\n  "), "DiagnosticError", err.loc)
     if err.code == DEADLOCK then
-      add("  Fine if the spec is meant to stop here: \\d turns this check off", "Comment")
+      add("  Fine if the spec is meant to stop here: \\i can turn this check off", "Comment")
     end
   end
 
@@ -375,7 +383,7 @@ local function render(r)
     { r.distinct, "%s distinct" },
     { r.depth, "depth %s" },
     { r.time, "%s" },
-    { r.no_deadlock and "off", "deadlock check %s (\\d)" },
+    { r.no_deadlock and "off", "deadlock check %s (\\i)" },
   }) do
     if stat[1] then
       table.insert(stats, stat[2]:format(stat[1]))
@@ -733,8 +741,7 @@ local function panel_buf()
     L = { show_log, "Full Log" },
     q = { M.toggle, "Hide" },
     ["<localleader>c"] = { tla.check, "TLA+ Model Check (TLC)" },
-    ["<localleader>d"] = { tla.toggle_deadlock, "TLA+ Toggle Deadlock Check" },
-    ["<localleader>i"] = { tla.invariants, "TLA+ Invariants and Properties" },
+    ["<localleader>i"] = { tla.invariants, "TLA+ What to Check" },
     ["<localleader>e"] = { tla.evaluate, "TLA+ Evaluate Expression" },
     ["<localleader>m"] = { tla.toggle_config, "TLA+ Toggle Model (.cfg)" },
     ["<localleader>o"] = { M.toggle, "TLA+ Toggle TLC Result" },
@@ -781,6 +788,13 @@ function M.toggle()
   end
 end
 
+-- Show whether the result still matches the model.
+function M.refresh()
+  if run and not run.running then
+    render(run)
+  end
+end
+
 function M.stop()
   if run and run.running then
     run.stopped = true
@@ -788,7 +802,7 @@ function M.stop()
   end
 end
 
----@param opts {parse_sany: function, dir: string, cwd: string, no_deadlock: boolean, model?: tla.Model}
+---@param opts {parse_sany: function, dir: string, cwd: string, no_deadlock: boolean, cfg: string, lines: string[], model?: tla.Model}
 function M.run(spec, cmd, opts)
   if run and run.running then
     run.job:kill("sigterm")
@@ -796,6 +810,8 @@ function M.run(spec, cmd, opts)
   local r = {
     spec = spec,
     no_deadlock = opts.no_deadlock,
+    cfg = opts.cfg,
+    cfg_lines = opts.lines,
     model = opts.model,
     running = true,
     raw = {},
@@ -895,6 +911,8 @@ function M.run(spec, cmd, opts)
     end)
   )
 end
+
+vim.api.nvim_create_autocmd("BufWritePost", { pattern = "*.cfg", callback = M.refresh })
 
 vim.api.nvim_create_autocmd("VimLeavePre", {
   callback = function()

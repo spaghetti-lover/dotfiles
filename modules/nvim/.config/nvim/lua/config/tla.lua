@@ -315,8 +315,7 @@ function M.model_keys(buf)
   end, "TLA+ Go to Spec")
   map("o", tlc.toggle, "TLA+ Toggle TLC Result")
   map("x", tlc.stop, "TLA+ Stop TLC")
-  map("d", M.toggle_deadlock, "TLA+ Toggle Deadlock Check")
-  map("i", M.invariants, "TLA+ Invariants and Properties")
+  map("i", M.invariants, "TLA+ What to Check")
   map("e", M.evaluate, "TLA+ Evaluate Expression")
 end
 
@@ -343,34 +342,79 @@ local function write_config(cfg, lines)
       vim.cmd("silent edit!")
     end)
   end
+  require("config.tlc").refresh()
 end
 
 local function checks_deadlock(line)
   return line:match("^%s*CHECK_DEADLOCK%s+(%u+)")
 end
 
--- The Toolbox's "Deadlock" checkbox: flip it in the model and check again.
-function M.toggle_deadlock()
-  local spec, cfg = paths()
-  save(spec)
-  save(cfg)
-  if not ensure_config(spec, cfg) then
-    return
-  end
-  local lines, value = vim.fn.readfile(cfg), "FALSE"
-  local at = #lines + 1
-  for i, line in ipairs(lines) do
-    local current = checks_deadlock(line)
-    if current then
-      at, value = i, current == "FALSE" and "TRUE" or "FALSE"
-    end
-  end
-  lines[at] = "CHECK_DEADLOCK " .. value
-  write_config(cfg, lines)
-  M.check()
+-- TLC checks for deadlock unless the model says otherwise.
+local function deadlock_on(lines)
+  return not vim.iter(lines):any(function(line)
+    return checks_deadlock(line) == "FALSE"
+  end)
 end
 
--- The Toolbox's Invariants and Properties lists: switch one on or off, or add an expression, and check again.
+local function flip_deadlock(lines)
+  local text, found = "CHECK_DEADLOCK " .. (deadlock_on(lines) and "FALSE" or "TRUE"), false
+  for i, line in ipairs(lines) do
+    if checks_deadlock(line) then
+      lines[i], found = text, true
+    end
+  end
+  if not found then
+    table.insert(lines, text)
+  end
+end
+
+-- What the picker below lists: the deadlock check, the model's formulas, then the spec's definitions that look like
+-- invariants.
+---@return {text: string, key?: string, new?: string, apply?: fun()}[]
+local function formula_items(spec, cfg)
+  local lines = vim.fn.readfile(cfg)
+  local items, listed = {}, {}
+  table.insert(items, {
+    key = "CHECK_DEADLOCK",
+    text = ("[%s] deadlock"):format(deadlock_on(lines) and "x" or " "),
+    apply = function()
+      flip_deadlock(lines)
+      write_config(cfg, lines)
+    end,
+  })
+  for _, entry in ipairs(model.formulas(lines)) do
+    listed[entry.body] = true
+    table.insert(items, {
+      key = entry.section .. " " .. entry.body,
+      text = ("[%s] %s %s"):format(entry.disabled and " " or "x", entry.section:lower(), entry.body),
+      apply = function()
+        model.toggle(lines, entry)
+        write_config(cfg, lines)
+      end,
+    })
+  end
+  for _, line in ipairs(vim.fn.readfile(spec)) do
+    local name = line:match("^%s*([%w_]+)%s*==")
+    if name and not listed[name] and (name == "TypeOK" or name:find("Inv")) then
+      listed[name] = true
+      table.insert(items, {
+        key = "INVARIANT " .. name,
+        text = "[ ] invariant " .. name,
+        apply = function()
+          table.insert(lines, "INVARIANT " .. name)
+          write_config(cfg, lines)
+        end,
+      })
+    end
+  end
+  for _, section in ipairs({ "INVARIANT", "PROPERTY" }) do
+    table.insert(items, { text = ("+ new %s…"):format(section:lower()), new = section })
+  end
+  return items
+end
+
+-- The Toolbox's "What to check?": deadlock, invariants and properties.
+-- Switching a row only changes the model, and the list stays open.
 function M.invariants()
   local spec, cfg = paths()
   save(spec)
@@ -378,62 +422,81 @@ function M.invariants()
   if not ensure_config(spec, cfg) then
     return
   end
-  local lines = vim.fn.readfile(cfg)
-  local items, listed = {}, {}
-  for _, entry in ipairs(model.formulas(lines)) do
-    listed[entry.body] = true
-    table.insert(items, {
-      text = ("[%s] %s %s"):format(entry.disabled and " " or "x", entry.section:lower(), entry.body),
-      run = function()
-        model.toggle(lines, entry)
+
+  local function add(section)
+    local prompt = section == "INVARIANT" and "Invariant, e.g. big /= 4" or "Property, e.g. <>(big = 4)"
+    vim.ui.input({ prompt = prompt }, function(expr)
+      if expr and vim.trim(expr) ~= "" then
+        local lines = vim.fn.readfile(cfg)
+        table.insert(lines, section .. " " .. vim.trim(expr))
         write_config(cfg, lines)
-        M.check()
-      end,
-    })
+        vim.schedule(M.invariants)
+      end
+    end)
   end
-  local function add(section, expr)
-    table.insert(lines, section .. " " .. expr)
-    write_config(cfg, lines)
-    M.check()
-  end
-  -- Definitions that look like invariants but are not in the model yet.
-  for _, line in ipairs(vim.fn.readfile(spec)) do
-    local name = line:match("^%s*([%w_]+)%s*==")
-    if name and not listed[name] and (name == "TypeOK" or name:find("Inv")) then
-      listed[name] = true
-      table.insert(items, {
-        text = "[ ] invariant " .. name,
-        run = function()
-          add("INVARIANT", name)
-        end,
-      })
+
+  -- Switching on a definition moves it into the model; keep its row where it was.
+  local rank, ranks = {}, 0
+  local function find()
+    local items = formula_items(spec, cfg)
+    for i, item in ipairs(items) do
+      if item.key and not rank[item.key] then
+        ranks = ranks + 1
+        rank[item.key] = ranks
+      end
+      item.order = item.key and rank[item.key] or math.huge
+      item.at = i
     end
+    table.sort(items, function(a, b)
+      if a.order ~= b.order then
+        return a.order < b.order
+      end
+      return a.at < b.at
+    end)
+    return items
   end
-  for _, section in ipairs({ "INVARIANT", "PROPERTY" }) do
-    table.insert(items, {
-      text = ("+ new %s…"):format(section:lower()),
-      run = function()
-        vim.ui.input(
-          { prompt = section == "INVARIANT" and "Invariant, e.g. big /= 4" or "Property, e.g. <>(big = 4)" },
-          function(expr)
-            if expr and vim.trim(expr) ~= "" then
-              add(section, vim.trim(expr))
-            end
-          end
-        )
-      end,
-    })
-  end
-  vim.ui.select(items, {
-    prompt = "Invariants and properties",
-    format_item = function(item)
-      return item.text
+
+  local keys = {
+    ["<Space>"] = "confirm",
+    ["<localleader>c"] = "check",
+    ["<Esc>"] = { "cancel", mode = { "i", "n" } },
+    -- Selecting rows or opening them in a split means nothing here.
+    ["<Tab>"] = false,
+    ["<S-Tab>"] = false,
+    ["<C-s>"] = false,
+  }
+  Snacks.picker.pick({
+    source = "tla_invariants",
+    title = "What to check (space toggle · \\c check · q close)",
+    focus = "list",
+    layout = { preset = "select" },
+    finder = find,
+    format = function(item)
+      return { { item.text } }
     end,
-  }, function(item)
-    if item then
-      item.run()
-    end
-  end)
+    actions = {
+      confirm = function(picker, item)
+        if not item then
+          return
+        end
+        if item.new then
+          picker:close()
+          vim.schedule(function()
+            add(item.new)
+          end)
+          return
+        end
+        item.apply()
+        picker.list:set_target()
+        picker:find()
+      end,
+      check = function(picker)
+        picker:close()
+        vim.schedule(M.check)
+      end,
+    },
+    win = { input = { keys = keys }, list = { keys = keys } },
+  })
 end
 
 -- The Toolbox's "Evaluate Constant Expression", with the model's constants.
@@ -535,10 +598,10 @@ function M.check()
   local opts = {
     parse_sany = M.parse_sany,
     dir = states,
+    cfg = cfg,
+    lines = lines,
     cwd = vim.fs.dirname(spec),
-    no_deadlock = vim.iter(lines):any(function(line)
-      return checks_deadlock(line) == "FALSE"
-    end),
+    no_deadlock = not deadlock_on(lines),
   }
   local target, config = spec, cfg
   if built.generated then
