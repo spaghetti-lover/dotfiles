@@ -276,14 +276,29 @@ local function trace_list(r, page, at)
   end
 end
 
-local CELL = 30 -- longer values are cut in the table; the list shows them whole
+local CELL = 30 -- a table column gets at least this much of its values; the list shows them whole
 
--- One line for each state and a column for each variable.
+-- The widest a column may be for all of them to fit in `space`: only the long ones are cut.
+---@param widths integer[]
+local function column_limit(widths, space)
+  widths = vim.deepcopy(widths)
+  table.sort(widths)
+  for i, width in ipairs(widths) do
+    local share = math.floor(space / (#widths - i + 1))
+    if width > share then
+      return math.max(share, CELL)
+    end
+    space = space - width
+  end
+  return math.huge
+end
+
+-- One line for each state and a column for each variable, cut to fit in `width` where possible.
 ---@param at table<integer, integer> filled with the state of each line
-local function trace_table(r, page, at)
+local function trace_table(r, page, width, at)
   local names, titles, columns = {}, { "Action" }, {}
   local function cell(value)
-    return shorten((value:gsub("%s*\n%s*", " ")), CELL)
+    return (value:gsub("%s*\n%s*", " "))
   end
   for _, state in ipairs(r.states) do
     table.insert(titles, state.title)
@@ -300,8 +315,15 @@ local function trace_table(r, page, at)
   local title_width = widest(titles)
   local head = { { ("   #  %s  Line "):format(pad("Action", title_width)), "Comment" } }
   local rule = ("─"):rep(title_width + 13)
+  local widths = {}
   for _, name in ipairs(names) do
     columns[name] = widest(columns[name])
+    table.insert(widths, columns[name])
+  end
+  -- Each column also takes a border and a space on both sides.
+  local limit = column_limit(widths, width - (title_width + 13) - 3 * #names)
+  for _, name in ipairs(names) do
+    columns[name] = math.max(math.min(columns[name], limit), vim.fn.strdisplaywidth(name))
     vim.list_extend(head, { { "│", "Comment" }, { " " .. pad(name, columns[name]) .. " ", "Identifier" } })
     rule = rule .. "┼" .. ("─"):rep(columns[name] + 2)
   end
@@ -318,7 +340,8 @@ local function trace_table(r, page, at)
       local value = values[name]
       local changed = value and before[name] and before[name] ~= value
       table.insert(pieces, { "│", "Comment" })
-      table.insert(pieces, { " " .. pad(cell(value or ""), columns[name]) .. " ", changed and "DiffText" or nil })
+      local text = pad(shorten(cell(value or ""), columns[name]), columns[name])
+      table.insert(pieces, { " " .. text .. " ", changed and "DiffText" or nil })
     end
     page:row(pieces, state.loc)
     at[#page.lines] = i
@@ -329,7 +352,7 @@ end
 ---@return "table"|"list"
 local function add_trace(r, page, width, at)
   local grid, grid_at = new_page(), {}
-  trace_table(r, grid, grid_at)
+  trace_table(r, grid, width, grid_at)
   local view = trace_view or (widest(grid.lines) <= width and "table" or "list")
   page:title("Error trace", view == "table" and "t list" or "t table · <Tab> fold")
   if view == "table" then
@@ -395,7 +418,11 @@ local function render(r)
 
   if #r.states > 0 then
     local panel = vim.fn.bufwinid(buf)
-    r.view = add_trace(r, page, panel ~= -1 and vim.api.nvim_win_get_width(panel) or vim.o.columns, state_lines)
+    local width = vim.o.columns
+    if panel ~= -1 then
+      width = vim.api.nvim_win_get_width(panel) - vim.fn.getwininfo(panel)[1].textoff
+    end
+    r.view = add_trace(r, page, width, state_lines)
   end
 
   if #r.actions > 0 then
@@ -769,6 +796,7 @@ local function open()
       cursorline = true,
     },
   })
+  render(run) -- the trace table depends on the width
 end
 
 -- The spec whose result the current buffer shows.
@@ -913,6 +941,18 @@ function M.run(spec, cmd, opts)
 end
 
 vim.api.nvim_create_autocmd("BufWritePost", { pattern = "*.cfg", callback = M.refresh })
+
+vim.api.nvim_create_autocmd("WinResized", {
+  callback = function()
+    if run and win and win:valid() and vim.list_contains(vim.v.event.windows, win.win) then
+      vim.api.nvim_win_call(win.win, function()
+        local view = vim.fn.winsaveview()
+        render(run)
+        vim.fn.winrestview(view)
+      end)
+    end
+  end,
+})
 
 vim.api.nvim_create_autocmd("VimLeavePre", {
   callback = function()
