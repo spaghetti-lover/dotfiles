@@ -397,15 +397,15 @@ end
 -- Lazygit opens one popup per folder: toggling from a pane in another folder
 -- opens a new one there. Quitting it closes the popup.
 
--- The working directory of a pane, the focused one by default: the shell's OSC 7 report
+-- The working directory of the focused pane: the shell's OSC 7 report
 -- (file://host/path, percent-encoded) when it sends one, else the cwd of the
 -- pane's foreground process (bash on remote hosts reports no OSC 7).
-local function focused_dir(view, block_id)
+local function focused_dir(view)
   local window = active_window(view)
   local function call(method)
     return rex.call("block.method", {
       session_id = view.session_id,
-      block_id   = block_id or window.focused_block_id,
+      block_id   = window.focused_block_id,
       method     = method,
     }) or {}
   end
@@ -452,8 +452,8 @@ popup_action("lazygit_popup", "Lazygit Popup", "lazygit")
 -- Layers have no labels. The block's first pane carries one, but it may have
 -- been closed, so fall back to a layer with these bounds that no popup owns.
 local function find_block_layer(window, kind, bounds)
-  local layer, pane = find_float_layer(window, kind)
-  if layer ~= nil then return layer, pane end
+  local layer = find_float_layer(window, kind)
+  if layer ~= nil then return layer end
   for i = #window.layers, 1, -1 do  -- front to back
     local l = window.layers[i]
     local match = l.kind ~= "tiled"
@@ -461,7 +461,7 @@ local function find_block_layer(window, kind, bounds)
       match = match and math.abs(l.bounds[k] - bounds[k]) < 0.001
     end
     for _, b in ipairs(l.blocks or {}) do
-      for _, other in ipairs({ "nvim:", "floating", "lazygit_popup:", "dev:" }) do
+      for _, other in ipairs({ "floating", "lazygit_popup:", "dev:" }) do
         if has_prefix(b.label, other) then match = false end
       end
     end
@@ -585,32 +585,12 @@ local function show_hidden(sid, panes, bounds)
   rex.call("session.focus_block", { session_id = sid, block_id = focus.id })
 end
 
--- After a Rex restart the first pane is a plain shell: start its program again
--- in the same spot.
-local function revive(view, kind, make, block_id)
-  local sid = view.session_id
-  local options, program = make(view, block_id)
-  if program == nil or runs_program(sid, block_id, program) then return end
-  local split = rex.call("session.new_split", {
-    session_id = sid,
-    anchor_id  = block_id,
-    direction  = "horizontal",
-    side       = "after",
-    focus      = true,
-    layout     = rex.layout.block{ flavor = SHELL, label = kind, options = options },
-  })
-  if split ~= nil then
-    rex.call("block.close", { session_id = sid, block_id = block_id })
-  end
-end
-
--- `make(view, block_id)` returns the first pane's options, using that pane's
--- folder (default: the focused pane's), and the program it runs, if any.
-local function toggle_block(kind, bounds, make)
+-- `options` are the first pane's block options.
+local function toggle_block(kind, bounds, options)
   local view, err = rex.session.view{}
   if view == nil then error(err, 0) end
   local sid = view.session_id
-  local layer, pane = find_block_layer(active_window(view), kind, bounds)
+  local layer = find_block_layer(active_window(view), kind, bounds)
 
   if layer ~= nil and layer.state ~= "minimized" then
     return hide_block(view, layer, kind)
@@ -621,23 +601,19 @@ local function toggle_block(kind, bounds, make)
       session_id = sid, layer_id = layer.layer_id, state = "normal", focus = true,
     })
     if err ~= nil then error(err, 0) end
-    if pane ~= nil then revive(view, kind, make, pane.block_id) end
     return
   end
 
   local panes = hidden_panes(view, kind)
   if panes ~= nil then
     show_hidden(sid, panes, bounds)
-    for _, p in ipairs(panes) do
-      if p.label == kind then revive(view, kind, make, p.id) end
-    end
     return
   end
 
   local _, err = rex.session.new_layer{
     bounds = bounds,
     focus  = true,
-    layout = rex.layout.block{ flavor = SHELL, label = kind, options = (make(view)) },
+    layout = rex.layout.block{ flavor = SHELL, label = kind, options = options },
   }
   if err ~= nil then error(err, 0) end
 end
@@ -647,22 +623,7 @@ rex.action{
   name  = "floating_pane_toggle",
   title = "Toggle Floating Block",
   run   = function(ctx, args)
-    toggle_block("floating", FLOAT_BOUNDS, function() return { cwd = HOME } end)
-  end,
-}
-
--- A full-window block that starts with Neovim in the focused pane's folder.
--- `nvim .` opens the folder, not the dashboard.
-rex.action{
-  name  = "nvim_popup",
-  title = "Toggle Neovim Block",
-  run   = function(ctx, args)
-    toggle_block("nvim:", { 0, 0, 1, 1 }, function(view, block_id)
-      return {
-        cwd     = focused_dir(view, block_id),
-        command = { "sh", "-lc", "exec nvim ." },
-      }, "nvim"
-    end)
+    toggle_block("floating", FLOAT_BOUNDS, { cwd = HOME })
   end,
 }
 
@@ -879,7 +840,6 @@ rex.bind("ctrl+alt+shift+right", "pane_resize", { direction = "right" })
 rex.bind("alt+z", "pane.zoom")
 rex.bind("alt+f", "floating_pane_toggle")
 rex.bind("alt+g", "lazygit_popup")
-rex.bind("alt+n", "nvim_popup")
 rex.bind("alt+d", "dev_toggle")
 
 -- Tabs
