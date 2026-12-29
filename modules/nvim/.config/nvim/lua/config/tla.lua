@@ -2,6 +2,7 @@
 local M = {}
 
 local model = require("config.tla_model")
+local sync = require("config.tla_sync")
 
 local jar = vim.fn.expand("~/.local/share/tla/tla2tools.jar")
 local pcal_ns = vim.api.nvim_create_namespace("pcal")
@@ -240,22 +241,6 @@ local function paths()
   return root .. ".tla", root .. ".cfg"
 end
 
-local function default_config(spec)
-  local text = "\n" .. table.concat(vim.fn.readfile(spec), "\n")
-  local function defines(name)
-    return text:find("\n%s*" .. name .. "%s*==") ~= nil
-  end
-  local lines = defines("Spec") and { "SPECIFICATION Spec" } or { "INIT Init", "NEXT Next" }
-  if defines("TypeOK") then
-    table.insert(lines, "INVARIANT TypeOK")
-  end
-  local needs_values = text:find("\n%s*CONSTANTS?%f[%W]") ~= nil
-  if needs_values then
-    table.insert(lines, "\\* CONSTANT N = 3")
-  end
-  return lines, needs_values
-end
-
 local config_win ---@type snacks.win?
 
 local function save(path)
@@ -267,18 +252,128 @@ local function save(path)
   end
 end
 
--- Float over the spec; closing it saves.
-function M.toggle_config()
-  if config_win and config_win:valid() then
-    return config_win:close()
+local function write_config(cfg, lines)
+  vim.fn.writefile(lines, cfg)
+  local buf = vim.fn.bufnr(cfg)
+  if buf ~= -1 and vim.api.nvim_buf_is_loaded(buf) then
+    vim.api.nvim_buf_call(buf, function()
+      vim.cmd("silent edit!")
+    end)
   end
-  local spec, cfg = paths()
-  save(spec)
+  require("config.tlc").refresh()
+end
+
+local function warn(message)
+  vim.notify(message, vim.log.levels.WARN, { title = "TLA+ model" })
+end
+
+-- Ask for a constant's value; `done` gets nothing when the user gives up.
+---@param decl tla.Decl
+local function ask_constant(decl, default, done)
+  local params = #(decl.params or {})
+  local prompt = decl.name .. " ="
+  if params > 0 then
+    prompt = ("%s <- (a definition with %d parameter%s)"):format(decl.name, params, params > 1 and "s" or "")
+  end
+  vim.ui.input({ prompt = prompt, default = default }, function(value)
+    value = value and vim.trim(value) or ""
+    done(value ~= "" and value or nil)
+  end)
+end
+
+-- Write the model if there is none, and follow the constants the spec gained, lost or renamed.
+-- `done` gets false when there is no usable model: the user gave up, or the spec has no behavior yet.
+---@param done fun(ok: boolean, undefined: string[]) with the names the model uses and the spec lacks
+local function sync_config(spec, cfg, done)
+  local read = sync.read(spec)
+  local exists = vim.uv.fs_stat(cfg) ~= nil
+  local lines = exists and vim.fn.readfile(cfg) or {}
+  local before = vim.deepcopy(lines)
+  local changes = {}
+
+  local function finish()
+    if not vim.deep_equal(lines, before) then
+      write_config(cfg, lines)
+    end
+    if #changes > 0 then
+      vim.notify(table.concat(changes, "\n"), vim.log.levels.INFO, { title = vim.fs.basename(cfg) })
+    end
+    done(true, read:compare(lines).undefined)
+  end
+
+  local function constants()
+    local diff = read:compare(lines)
+    local renamed
+    if #diff.new == 1 and #diff.stale == 1 and #(diff.new[1].params or {}) == 0 then
+      for _, item in ipairs(sync.assignments(lines)) do
+        renamed = item.name == diff.stale[1] and item.value or renamed
+      end
+    end
+    for _, name in ipairs(diff.stale) do
+      sync.unassign(lines, name)
+      table.insert(changes, ("Removed %s, no longer in the spec"):format(name))
+    end
+    local function ask(i)
+      local decl = diff.new[i]
+      if not decl then
+        return finish()
+      end
+      ask_constant(decl, renamed or read:guess(decl, lines), function(value)
+        if not value then
+          warn(("%s needs a value; the model is unchanged"):format(decl.name))
+          return done(false, {})
+        end
+        sync.assign(lines, decl, value)
+        ask(i + 1)
+      end)
+    end
+    ask(1)
+  end
+
+  if exists then
+    return constants()
+  end
+  local roles, missing = read:behavior()
+  if #missing > 0 then
+    local reason = read.mod.error_line and (" (syntax error near line %d)"):format(read.mod.error_line) or ""
+    warn(("%s has no %s yet%s"):format(vim.fs.basename(spec), table.concat(missing, " or "), reason))
+    return done(false, {})
+  end
+  local function choose(i)
+    local role = roles[i]
+    if not role then
+      for _, name in ipairs(read:type_invariants()) do
+        table.insert(lines, "INVARIANT " .. name)
+      end
+      return constants()
+    end
+    local function add(name)
+      if not name then
+        return done(false, {})
+      end
+      table.insert(lines, role.section .. " " .. name)
+      choose(i + 1)
+    end
+    if #role.names == 1 then
+      return add(role.names[1])
+    end
+    vim.ui.select(role.names, { prompt = role.section .. " of the model" }, add)
+  end
+  choose(1)
+end
+
+local function undefined_message(spec, cfg, names)
+  return ("%s checks %s, which %s doesn't define: \\i or \\m to change it"):format(
+    vim.fs.basename(cfg),
+    table.concat(names, ", "),
+    vim.fs.basename(spec)
+  )
+end
+
+-- Float over the spec; closing it saves.
+local function open_config(cfg)
   local buf = vim.fn.bufadd(cfg)
   vim.fn.bufload(buf)
-  if not vim.uv.fs_stat(cfg) and vim.api.nvim_buf_line_count(buf) == 1 then
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, (default_config(spec)))
-  end
   config_win = Snacks.win({
     buf = buf,
     position = "float",
@@ -303,6 +398,19 @@ function M.toggle_config()
   })
 end
 
+function M.toggle_config()
+  if config_win and config_win:valid() then
+    return config_win:close()
+  end
+  local spec, cfg = paths()
+  save(spec)
+  save(cfg)
+  -- Open it in any case: this is where to fix by hand what the sync could not.
+  sync_config(spec, cfg, function()
+    open_config(cfg)
+  end)
+end
+
 -- Keys for a model opened as a normal file.
 function M.model_keys(buf)
   local function map(lhs, rhs, desc)
@@ -317,32 +425,6 @@ function M.model_keys(buf)
   map("x", tlc.stop, "TLA+ Stop TLC")
   map("i", M.invariants, "TLA+ What to Check")
   map("e", M.evaluate, "TLA+ Evaluate Expression")
-end
-
--- Write a default model if there is none; false when it needs the user to fill in constants.
-local function ensure_config(spec, cfg)
-  if vim.uv.fs_stat(cfg) then
-    return true
-  end
-  local lines, needs_values = default_config(spec)
-  if needs_values then
-    vim.notify("Give the constants a value, then check again", vim.log.levels.WARN, { title = "TLC" })
-    M.toggle_config()
-    return false
-  end
-  vim.fn.writefile(lines, cfg)
-  return true
-end
-
-local function write_config(cfg, lines)
-  vim.fn.writefile(lines, cfg)
-  local buf = vim.fn.bufnr(cfg)
-  if buf ~= -1 and vim.api.nvim_buf_is_loaded(buf) then
-    vim.api.nvim_buf_call(buf, function()
-      vim.cmd("silent edit!")
-    end)
-  end
-  require("config.tlc").refresh()
 end
 
 local function checks_deadlock(line)
@@ -368,12 +450,21 @@ local function flip_deadlock(lines)
   end
 end
 
--- What the picker below lists: the deadlock check, the model's formulas, then the spec's definitions that look like
--- invariants.
----@return {text: string, key?: string, new?: string, apply?: fun()}[]
+-- What the picker below lists: the constants, the deadlock check, the model's formulas, then the spec's definitions that
+-- look like invariants.
+---@return {text: string, key?: string, new?: string, constant?: tla.Assignment, apply?: fun()}[]
 local function formula_items(spec, cfg)
   local lines = vim.fn.readfile(cfg)
-  local items, listed = {}, {}
+  local items = {}
+  local read = sync.read(spec)
+  local undefined = read:compare(lines).undefined
+  for _, item in ipairs(sync.assignments(lines)) do
+    table.insert(items, {
+      key = "CONSTANT " .. item.name,
+      text = ("%s %s %s"):format(item.name, item.operator, item.value),
+      constant = item,
+    })
+  end
   table.insert(items, {
     key = "CHECK_DEADLOCK",
     text = ("[%s] deadlock"):format(deadlock_on(lines) and "x" or " "),
@@ -383,20 +474,27 @@ local function formula_items(spec, cfg)
     end,
   })
   for _, entry in ipairs(model.formulas(lines)) do
-    listed[entry.body] = true
+    local lost = not entry.disabled and vim.list_contains(undefined, entry.body)
     table.insert(items, {
       key = entry.section .. " " .. entry.body,
-      text = ("[%s] %s %s"):format(entry.disabled and " " or "x", entry.section:lower(), entry.body),
+      text = ("[%s] %s %s%s"):format(
+        entry.disabled and " " or "x",
+        entry.section:lower(),
+        entry.body,
+        lost and "  (not in the spec)" or ""
+      ),
       apply = function()
         model.toggle(lines, entry)
         write_config(cfg, lines)
       end,
     })
   end
-  for _, line in ipairs(vim.fn.readfile(spec)) do
-    local name = line:match("^%s*([%w_]+)%s*==")
-    if name and not listed[name] and (name == "TypeOK" or name:find("Inv")) then
-      listed[name] = true
+  local listed = {}
+  for _, entry in ipairs(model.formulas(lines)) do
+    listed[entry.body] = true
+  end
+  for _, name in ipairs(read:invariants(lines)) do
+    if not listed[name] then
       table.insert(items, {
         key = "INVARIANT " .. name,
         text = "[ ] invariant " .. name,
@@ -413,16 +511,9 @@ local function formula_items(spec, cfg)
   return items
 end
 
--- The Toolbox's "What to check?": deadlock, invariants and properties.
+-- The Toolbox's "What to check?": constants, deadlock, invariants and properties.
 -- Switching a row only changes the model, and the list stays open.
-function M.invariants()
-  local spec, cfg = paths()
-  save(spec)
-  save(cfg)
-  if not ensure_config(spec, cfg) then
-    return
-  end
-
+local function pick_checks(spec, cfg)
   local function add(section)
     local prompt = section == "INVARIANT" and "Invariant, e.g. big /= 4" or "Property, e.g. <>(big = 4)"
     vim.ui.input({ prompt = prompt }, function(expr)
@@ -430,8 +521,24 @@ function M.invariants()
         local lines = vim.fn.readfile(cfg)
         table.insert(lines, section .. " " .. vim.trim(expr))
         write_config(cfg, lines)
-        vim.schedule(M.invariants)
+        vim.schedule(function()
+          pick_checks(spec, cfg)
+        end)
       end
+    end)
+  end
+
+  local function edit(constant)
+    vim.ui.input({ prompt = constant.name .. " " .. constant.operator, default = constant.value }, function(value)
+      value = value and vim.trim(value) or ""
+      if value ~= "" then
+        local lines = vim.fn.readfile(cfg)
+        sync.assign(lines, { name = constant.name }, value)
+        write_config(cfg, lines)
+      end
+      vim.schedule(function()
+        pick_checks(spec, cfg)
+      end)
     end)
   end
 
@@ -467,7 +574,7 @@ function M.invariants()
   }
   Snacks.picker.pick({
     source = "tla_invariants",
-    title = "What to check (space toggle · ⏎ check · q close)",
+    title = "What to check (space change · ⏎ check · q close)",
     focus = "list",
     layout = { preset = "select" },
     finder = find,
@@ -479,10 +586,14 @@ function M.invariants()
         if not item then
           return
         end
-        if item.new then
+        if item.new or item.constant then
           picker:close()
           vim.schedule(function()
-            add(item.new)
+            if item.new then
+              add(item.new)
+            else
+              edit(item.constant)
+            end
           end)
           return
         end
@@ -506,6 +617,21 @@ function M.invariants()
     },
     win = { input = { keys = keys }, list = { keys = keys } },
   })
+end
+
+function M.invariants()
+  local spec, cfg = paths()
+  save(spec)
+  save(cfg)
+  sync_config(spec, cfg, function(ok, undefined)
+    if not ok then
+      return
+    end
+    if #undefined > 0 then
+      warn(undefined_message(spec, cfg, undefined))
+    end
+    pick_checks(spec, cfg)
+  end)
 end
 
 -- The Toolbox's "Evaluate Constant Expression", with the model's constants.
@@ -586,19 +712,7 @@ function M.evaluate_selection()
   evaluate(lines)
 end
 
-function M.check()
-  if not ready() then
-    return
-  end
-  local spec, cfg = paths()
-  save(spec)
-  save(cfg)
-  if config_win and config_win:valid() then
-    config_win:close()
-  end
-  if not ensure_config(spec, cfg) then
-    return
-  end
+local function run_tlc(spec, cfg)
   -- Keep TLC's states out of the project; TLC refuses to share a directory between runs in the same second.
   local states = vim.fn.tempname()
   vim.fn.mkdir(states, "p")
@@ -633,6 +747,27 @@ function M.check()
     target
   )
   require("config.tlc").run(spec, cmd, opts)
+end
+
+function M.check()
+  if not ready() then
+    return
+  end
+  local spec, cfg = paths()
+  save(spec)
+  save(cfg)
+  if config_win and config_win:valid() then
+    config_win:close()
+  end
+  sync_config(spec, cfg, function(ok, undefined)
+    if ok and #undefined > 0 then
+      -- Without them TLC would check less than the user thinks, or fail with a longer story.
+      return vim.notify(undefined_message(spec, cfg, undefined), vim.log.levels.ERROR, { title = "TLC" })
+    end
+    if ok then
+      run_tlc(spec, cfg)
+    end
+  end)
 end
 
 return M

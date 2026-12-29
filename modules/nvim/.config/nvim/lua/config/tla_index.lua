@@ -21,6 +21,8 @@ local jar = vim.fn.expand("~/.local/share/tla/tla2tools.jar")
 ---@field target? string module of an instance
 ---@field private? boolean LOCAL
 ---@field forward? boolean RECURSIVE, before the definition
+---@field value? boolean surely not a formula: a number, a set, a record...
+---@field alias? string the only name in the body
 
 ---@class tla.Name
 ---@field name string
@@ -37,7 +39,7 @@ local jar = vim.fn.expand("~/.local/share/tla/tla2tools.jar")
 ---@field by_name table<string, tla.Decl[]>
 ---@field names tla.Name[] every mention, declarations included
 ---@field lists tla.Range[] /\ and \/ lists over several lines
----@field imports {name: string, private?: boolean}[]
+---@field imports {name: string, private?: boolean, extends?: boolean}[]
 ---@field error_line? integer 1-based
 
 -- The standard modules live in the jar; keep a readable copy.
@@ -76,6 +78,49 @@ local PARAMETER_PARENTS = {
 }
 local NUMBER_SETS = { nat_number_set = true, int_number_set = true, real_number_set = true }
 
+local VALUES = {
+  nat_number = true,
+  real_number = true,
+  string = true,
+  finite_set_literal = true,
+  set_filter = true,
+  set_map = true,
+  set_of_functions = true,
+  set_of_records = true,
+  tuple_literal = true,
+  record_literal = true,
+  function_literal = true,
+  except = true,
+}
+local VALUE_OPERATORS = {}
+for operator in
+  ([[+ - * / ^ % .. \div \cup \union \cap \intersect \ \o \circ \X \times :> @@ SUBSET UNION DOMAIN]]):gmatch("%S+")
+do
+  VALUE_OPERATORS[operator] = true
+end
+
+-- What a definition's body is, as far as its outermost operator tells.
+---@return {value?: boolean, alias?: string}
+local function shape(node, source)
+  while node do
+    local kind = node:type()
+    if kind == "parentheses" then
+      node = node:named_child(0)
+    elseif kind == "if_then_else" then
+      node = node:field("then")[1]
+    elseif kind == "let_in" then
+      node = node:field("expression")[1]
+    elseif kind == "identifier_ref" then
+      return { alias = vim.treesitter.get_node_text(node, source) }
+    else
+      local symbol = kind:find("^bound_%a+_op$") and node:field("symbol")[1]
+      local operator = symbol and vim.treesitter.get_node_text(symbol, source)
+      return { value = VALUES[kind] or VALUE_OPERATORS[operator] or nil }
+    end
+  end
+  return {}
+end
+
 local function walk(mod, root, source)
   local function text(node)
     return vim.treesitter.get_node_text(node, source)
@@ -113,7 +158,10 @@ local function walk(mod, root, source)
     elseif node:type() == "operator_declaration" then
       local name = node:field("name")[1]
       if name then
-        local params = vim.tbl_map(text, node:field("parameter"))
+        -- The field also covers the parentheses and commas.
+        local params = vim.tbl_filter(function(param)
+          return not param:find("^[(),]$")
+        end, vim.tbl_map(text, node:field("parameter")))
         declare(name, kind, whole, scope, { params = params })
       end
     elseif node:type() == "tuple_of_identifiers" then
@@ -146,7 +194,7 @@ local function walk(mod, root, source)
       for child in node:iter_children() do
         if child:type() == "identifier_ref" then
           mention(child, { module = true })
-          table.insert(mod.imports, { name = text(child) })
+          table.insert(mod.imports, { name = text(child), extends = true })
         end
       end
       return
@@ -188,6 +236,9 @@ local function walk(mod, root, source)
         local instance = node:field("definition")[1]
         local target = instance and instance:named_child(0)
         extra.target = target and text(target)
+      end
+      if kind == "operator_definition" then
+        extra = vim.tbl_extend("error", extra, shape(node:field("definition")[1], source))
       end
       local name = node:field("name")[1]
       if name then
