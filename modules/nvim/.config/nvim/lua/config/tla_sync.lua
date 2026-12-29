@@ -319,9 +319,10 @@ function M.unassign(lines, name)
 end
 
 -- What the spec and the model disagree on.
----@return {new: tla.Decl[], stale: string[], undefined: string[]}
+---@return {new: tla.Decl[], stale: string[], undefined: string[], off: {line: integer, name: string}[]} `off` has the
+--- names the spec lacks among the invariants and properties that are switched off
 function Spec:compare(lines)
-  local result = { new = {}, stale = {}, undefined = {} }
+  local result = { new = {}, stale = {}, undefined = {}, off = {} }
   local assigned = {}
   for _, item in ipairs(M.assignments(lines)) do
     assigned[item.name] = true
@@ -338,6 +339,10 @@ function Spec:compare(lines)
   if not self.broken then
     for _, entry in ipairs(model.parse(lines)) do
       local names = entry.section and entry.section ~= "CONSTANT" and entry.section ~= "CHECK_DEADLOCK"
+      local off = entry.disabled and entry.body:match("^[%a_][%w_]*$")
+      if off and off ~= "TRUE" and off ~= "FALSE" and not index.lookup(self.mod, off) then
+        table.insert(result.off, { line = entry.line, name = off })
+      end
       -- TLC reports what is wrong with an expression.
       if names and not entry.disabled and entry.body:find("^[%w_%s]+$") then
         for name in entry.body:gmatch("[%w_]+") do

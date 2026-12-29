@@ -281,7 +281,8 @@ local function ask_constant(decl, default, done)
   end)
 end
 
--- Write the model if there is none, and follow the constants the spec gained, lost or renamed.
+-- Write the model if there is none, follow the constants the spec gained, lost or renamed, and drop the switched off
+-- invariants it lost.
 -- `done` gets false when there is no usable model: the user gave up, or the spec has no behavior yet.
 ---@param done fun(ok: boolean, undefined: string[]) with the names the model uses and the spec lacks
 local function sync_config(spec, cfg, done)
@@ -308,6 +309,11 @@ local function sync_config(spec, cfg, done)
       for _, item in ipairs(sync.assignments(lines)) do
         renamed = item.name == diff.stale[1] and item.value or renamed
       end
+    end
+    -- TLC doesn't check these, so dropping them hides nothing; one that is on stays and stops the check.
+    for i = #diff.off, 1, -1 do
+      table.remove(lines, diff.off[i].line)
+      table.insert(changes, 1, ("Removed %s, off and no longer in the spec"):format(diff.off[i].name))
     end
     for _, name in ipairs(diff.stale) do
       sync.unassign(lines, name)
