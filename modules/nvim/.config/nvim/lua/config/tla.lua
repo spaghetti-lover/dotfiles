@@ -456,8 +456,8 @@ local function flip_deadlock(lines)
   end
 end
 
--- What the picker below lists: the constants, the deadlock check, the model's formulas, then the spec's definitions that
--- look like invariants.
+-- What the picker below lists: the constants, their symmetry, the deadlock check, the model's formulas, then the spec's
+-- definitions that look like invariants.
 ---@return {text: string, key?: string, new?: string, constant?: tla.Assignment, apply?: fun()}[]
 local function formula_items(spec, cfg)
   local lines = vim.fn.readfile(cfg)
@@ -470,6 +470,25 @@ local function formula_items(spec, cfg)
       text = ("%s %s %s"):format(item.name, item.operator, item.value),
       constant = item,
     })
+  end
+  if sync.plain_symmetry(lines) then
+    local properties = vim.iter(model.formulas(lines)):any(function(entry)
+      return entry.section == "PROPERTY" and not entry.disabled
+    end)
+    for _, item in ipairs(sync.symmetric(lines)) do
+      table.insert(items, {
+        key = "SYMMETRY " .. item.name,
+        text = ("[%s] symmetry %s%s"):format(
+          item.on and "x" or " ",
+          item.name,
+          item.on and properties and "  (TLC may miss errors in properties)" or ""
+        ),
+        apply = function()
+          sync.toggle_symmetry(lines, item.name)
+          write_config(cfg, lines)
+        end,
+      })
+    end
   end
   table.insert(items, {
     key = "CHECK_DEADLOCK",
@@ -517,7 +536,7 @@ local function formula_items(spec, cfg)
   return items
 end
 
--- The Toolbox's "What to check?": constants, deadlock, invariants and properties.
+-- The Toolbox's "What to check?": constants, symmetry, deadlock, invariants and properties.
 -- Switching a row only changes the model, and the list stays open.
 local function pick_checks(spec, cfg)
   local function add(section)

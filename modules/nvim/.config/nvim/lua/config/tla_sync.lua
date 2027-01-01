@@ -318,6 +318,79 @@ function M.unassign(lines, name)
   end
 end
 
+-- The constants TLC can treat as symmetric: sets of model values that no other constant singles out.
+---@return {name: string, on: boolean}[]
+function M.symmetric(lines)
+  local all, body = M.assignments(lines), M.symmetry(lines)
+  local used = {}
+  for _, item in ipairs(all) do
+    if item.value ~= item.name then
+      for word in item.value:gmatch("[%w_]+") do
+        used[word] = (used[word] or 0) + 1
+      end
+    end
+  end
+  local found = {}
+  for _, item in ipairs(all) do
+    local inside = item.operator == "=" and item.value:match("^{([%w_%s,]+)}$")
+    local count = 0
+    for word in (inside or ""):gmatch("[%w_]+") do
+      local free = word:find("%a") and word ~= "TRUE" and word ~= "FALSE" and used[word] == 1
+      count = free and count + 1 or -math.huge
+    end
+    if count > 1 then
+      table.insert(found, {
+        name = item.name,
+        on = body:find("Permutations%(%s*" .. item.name .. "%s*%)") ~= nil,
+      })
+    end
+  end
+  return found
+end
+
+-- The model's symmetry set, empty when it has none.
+---@return string
+function M.symmetry(lines)
+  local parts = {}
+  for _, entry in ipairs(model.parse(lines)) do
+    if entry.section == "SYMMETRY" and entry.body ~= "" then
+      table.insert(parts, entry.body)
+    end
+  end
+  return table.concat(parts, " ")
+end
+
+-- Whether the symmetry set is only made of Permutations(constant), so a switch can rewrite it.
+function M.plain_symmetry(lines)
+  local rest = M.symmetry(lines):gsub("Permutations%(%s*[%w_]+%s*%)", ""):gsub("\\cup", ""):gsub("\\union", "")
+  return not rest:find("%S")
+end
+
+-- TLC takes one symmetry set, so all the constants share a line.
+function M.toggle_symmetry(lines, name)
+  local terms, on = {}, false
+  for constant in M.symmetry(lines):gmatch("Permutations%(%s*([%w_]+)%s*%)") do
+    if constant == name then
+      on = true
+    else
+      table.insert(terms, ("Permutations(%s)"):format(constant))
+    end
+  end
+  if not on then
+    table.insert(terms, ("Permutations(%s)"):format(name))
+  end
+  local entries, at = model.parse(lines), nil
+  for i = #lines, 1, -1 do
+    if entries[i].section == "SYMMETRY" and (entries[i].keyword or entries[i].body ~= "") then
+      table.remove(lines, i)
+      at = i
+    end
+  end
+  if #terms > 0 then
+    table.insert(lines, at or #lines + 1, "SYMMETRY " .. table.concat(terms, " \\cup "))
+  end
+end
+
 -- What the spec and the model disagree on.
 ---@return {new: tla.Decl[], stale: string[], undefined: string[], off: {line: integer, name: string}[]} `off` has the
 --- names the spec lacks among the invariants and properties that are switched off

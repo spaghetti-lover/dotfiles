@@ -1,5 +1,5 @@
 -- The TLC model (.cfg), plus what the Toolbox adds to it: TLA+ expressions where TLC only takes names.
--- Lines such as `INVARIANT big /= 4` or `CONSTANT N = 1..3` move to a generated module that extends the spec.
+-- Lines such as `INVARIANT big /= 4`, `CONSTANT N = 1..3` or `SYMMETRY Permutations(RM)` move to a generated module that extends the spec.
 local M = {}
 
 M.MODULE = "TLCModel"
@@ -29,7 +29,7 @@ for _, name in ipairs({
 }) do
   SECTIONS[name] = name
 end
-local FORMULAS = { INVARIANT = true, PROPERTY = true, CONSTRAINT = true, ACTION_CONSTRAINT = true }
+local FORMULAS = { INVARIANT = true, PROPERTY = true, CONSTRAINT = true, ACTION_CONSTRAINT = true, SYMMETRY = true }
 -- Words that make a line without any operator symbol an expression.
 local RESERVED = { TRUE = true, FALSE = true, ENABLED = true, UNCHANGED = true, IF = true, LET = true, CASE = true }
 
